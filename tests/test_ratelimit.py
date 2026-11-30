@@ -1,4 +1,4 @@
-"""TokenBucket, KeyedTokenBucket and refusal: the shared rate-limit mechanism.
+"""TokenBucket, KeyedTokenBucket, WindowLimit and refusal: the shared rate-limit mechanism.
 
 Shared by the sibling servers along with ratelimit.py; only the package name in
 the import below differs between repos. Change it in mcp-server-shared, not in
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 
-from cartridge.ratelimit import KeyedTokenBucket, TokenBucket, refusal
+from cartridge.ratelimit import KeyedTokenBucket, TokenBucket, WindowLimit, refusal
 
 
 def bucket(capacity: float, rate: float) -> tuple[TokenBucket, list[float]]:
@@ -81,8 +81,8 @@ def test_nonsense_settings_are_rejected(capacity, rate):
 
 
 def test_refusal_message():
-    msg = refusal("launch Contra", 11.6, device="Den")
-    assert msg.startswith("Rate limit on Den: refusing to launch Contra (try again in 12s).")
+    msg = refusal("launch Contra", 11.6, device="tv-1")
+    assert msg.startswith("Rate limit on tv-1: refusing to launch Contra (try again in 12s).")
     assert "runaway loops" in msg
     assert (
         refusal("press VolumeUp x30", float("inf"))
@@ -303,31 +303,31 @@ async def test_reserve_passes_timeouts_through_without_refunding():
 def test_keyed_buckets_are_independent():
     now = [0.0]
     k = KeyedTokenBucket(2, 1.0, clock=lambda: now[0])
-    assert k.take("den") == 0.0 and k.take("den") == 0.0
-    assert k.take("den") == pytest.approx(1.0)
-    assert k.take("living room", 2) == 0.0  # its own full bucket
+    assert k.take("tv-1") == 0.0 and k.take("tv-1") == 0.0
+    assert k.take("tv-1") == pytest.approx(1.0)
+    assert k.take("hub-1", 2) == 0.0  # its own full bucket
     now[0] = 1.0
-    assert k.take("den") == 0.0
+    assert k.take("tv-1") == 0.0
 
 
 def test_keyed_get_makes_one_bucket_per_key():
     k = KeyedTokenBucket(3, 0.5)
-    den = k.get("den")
-    assert k.get("den") is den and k.get("office") is not den
-    assert (den.capacity, den.rate) == (3, 0.5)
+    first = k.get("tv-1")
+    assert k.get("tv-1") is first and k.get("tv-2") is not first
+    assert (first.capacity, first.rate) == (3, 0.5)
 
 
 def test_keyed_refund():
     now = [0.0]
     k = KeyedTokenBucket(2, 1.0, lambda: now[0])
-    k.take("den", 2)
-    k.refund("den")
-    assert k.get("den").tokens == 1
-    assert k.get("office").tokens == 2  # untouched
-    k.refund("office", 5)
-    assert k.get("office").tokens == 2  # capped
+    k.take("tv-1", 2)
+    k.refund("tv-1")
+    assert k.get("tv-1").tokens == 1
+    assert k.get("tv-2").tokens == 2  # untouched
+    k.refund("tv-2", 5)
+    assert k.get("tv-2").tokens == 2  # capped
     with pytest.raises(ValueError):
-        k.refund("den", -1)
+        k.refund("tv-1", -1)
 
 
 @pytest.mark.anyio
@@ -340,15 +340,15 @@ async def test_keyed_acquire():
         now[0] += seconds
 
     k = KeyedTokenBucket(1, 0.5, lambda: now[0], sleep)  # clock and sleep positional too
-    assert await k.acquire("den") == 0.0
-    assert await k.acquire("office") == 0.0
-    assert await k.acquire("den") == pytest.approx(2.0)
+    assert await k.acquire("tv-1") == 0.0
+    assert await k.acquire("tv-2") == 0.0
+    assert await k.acquire("tv-1") == pytest.approx(2.0)
     assert sleeps == [pytest.approx(2.0)]
-    assert await k.acquire("office") == 0.0  # it refilled while den waited: one clock, separate buckets
+    assert await k.acquire("tv-2") == 0.0  # it refilled while tv-1 waited: one clock, separate buckets
     with pytest.raises(TimeoutError):
-        await k.acquire("office", timeout=1.0)
+        await k.acquire("tv-2", timeout=1.0)
     with pytest.raises(ValueError, match="cannot acquire more tokens than capacity"):
-        await k.acquire("den", 2)
+        await k.acquire("tv-1", 2)
 
 
 @pytest.mark.anyio
@@ -361,16 +361,16 @@ async def test_keyed_reserve():
         now[0] += seconds
 
     k = KeyedTokenBucket(2, 1.0, lambda: now[0], sleep)
-    k.take("den", 2)
-    async with k.reserve("den", 1, refund_on_error=True) as waited:
+    k.take("tv-1", 2)
+    async with k.reserve("tv-1", 1, refund_on_error=True) as waited:
         assert waited == pytest.approx(1.0)
-    assert k.take("den") == pytest.approx(1.0)  # spent
+    assert k.take("tv-1") == pytest.approx(1.0)  # spent
 
     with pytest.raises(ConnectionRefusedError):
-        async with k.reserve("den", 1, refund_on_error=True):
+        async with k.reserve("tv-1", 1, refund_on_error=True):
             raise ConnectionRefusedError
     # refunded
-    assert k.get("den").tokens == pytest.approx(1.0)
+    assert k.get("tv-1").tokens == pytest.approx(1.0)
 
 
 @pytest.mark.parametrize(
@@ -380,3 +380,91 @@ async def test_keyed_reserve():
 def test_keyed_nonsense_settings_are_rejected_up_front(capacity, rate):
     with pytest.raises(ValueError):
         KeyedTokenBucket(capacity, rate)
+
+
+# --- WindowLimit ---------------------------------------------------------------------------
+
+
+def window(limit: int, seconds: float) -> tuple[WindowLimit, list[float]]:
+    now = [0.0]
+    return WindowLimit(limit, seconds, clock=lambda: now[0]), now
+
+
+def test_window_allows_the_limit_then_refuses_until_the_oldest_ages_out():
+    w, now = window(3, 300)
+    assert [w.take() for _ in range(3)] == [0.0, 0.0, 0.0]
+    now[0] = 100.0
+    assert w.take() == pytest.approx(200.0)  # the first action leaves the window at t=300
+    now[0] = 300.0
+    assert w.take() == 0.0
+
+
+def test_window_never_allows_more_than_the_limit_in_any_window():
+    # Unlike a token bucket of the same size, nothing trickles back halfway through.
+    w, now = window(20, 300)
+    assert w.take(20) == 0.0
+    for t in (15.0, 150.0, 299.9):
+        now[0] = t
+        assert w.take() > 0
+    now[0] = 300.0
+    assert w.take(20) == 0.0
+
+
+def test_window_wait_is_until_enough_have_aged_out():
+    w, now = window(4, 60)
+    w.take(2)
+    now[0] = 10.0
+    w.take(2)
+    now[0] = 20.0
+    assert w.take(3) == pytest.approx(50.0)  # three free slots need the t=10 pair gone: t=70
+
+
+def test_window_a_refused_take_takes_nothing():
+    w, now = window(2, 60)
+    w.take()
+    assert w.take(2) > 0
+    assert w.take() == 0.0  # the refused pair took nothing, so one slot was still free
+
+
+def test_window_more_than_the_limit_is_never_possible():
+    w, _ = window(3, 60)
+    assert w.take(4) == float("inf")
+    assert w.take(3) == 0.0  # and it took nothing
+
+
+def test_window_refund_gives_back_the_newest():
+    w, now = window(2, 60)
+    w.take()
+    now[0] = 30.0
+    w.take()
+    w.refund()
+    assert w.take() == 0.0
+    assert w.take() == pytest.approx(30.0)  # the t=0 action is still counted until t=60
+
+
+def test_window_refund_of_more_than_was_taken_empties_it():
+    w, _ = window(2, 60)
+    w.take()
+    w.refund(5)
+    assert w.take(2) == 0.0
+
+
+@pytest.mark.parametrize("limit, seconds", [(0, 60), (-1, 60), (3, 0), (3, -1), (3, float("inf")), (3, float("nan"))])
+def test_window_nonsense_settings_are_rejected(limit, seconds):
+    with pytest.raises(ValueError):
+        WindowLimit(limit, seconds)
+
+
+@pytest.mark.parametrize("n", [-1, float("nan")])
+def test_window_negative_amounts_are_rejected(n):
+    w, _ = window(3, 60)
+    with pytest.raises(ValueError):
+        w.take(n)
+    with pytest.raises(ValueError):
+        w.refund(n)
+
+
+def test_window_wait_works_with_refusal():
+    w, _ = window(1, 300)
+    w.take()
+    assert "try again in 300s" in refusal("press VolumeUp", w.take(), device="hub-1")
