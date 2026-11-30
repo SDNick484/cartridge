@@ -26,7 +26,8 @@ Zaparoo Core, shows it as a cover-art grid, and launches games on a chosen devic
 - `web/`: `common.py` (shared routes and helpers), `dto.py` (the TypedDict DTOs), `lan.py`, `remote.py`.
 - `sim/`: `fake_zaparoo.py`, `harness.py`, `fixtures/*.json` (hardware-free simulator).
 - `static/`: browser UI (plain ES modules, no build step; `dom.js` DOM helpers, `sheet.js` launch sheet) and the bundled font.
-- `logsafe.py`, `tasks.py`, `ratelimit.py`: synced from mcp-server-shared, never edited.
+- `logsafe.py`, `tasks.py`, `ratelimit.py`, `feedback.py`: synced from mcp-server-shared, never edited
+  (`feedback.py` is carried unregistered: nothing uses it).
 
 Outside `src/`: `tests/helpers.py` (shared test helpers), `tests/e2e/` (Playwright, run with `-m e2e`), `deploy/alpine/`
 (install, OpenRC service, smoke test), `HARDWARE_VALIDATION.md`.
@@ -46,7 +47,8 @@ Outside `src/`: `tests/helpers.py` (shared test helpers), `tests/e2e/` (Playwrig
 - The LAN app refuses proxied requests, enforces the Host allow-list and the write guards, and never sends CORS headers.
 - Strict CSP, exactly `default-src 'self'; img-src 'self' data:; connect-src 'self'`: no inline script, no CDNs.
 - Log to stderr via `logsafe`; never log request bodies.
-- Shared files (`logsafe`, `tasks`, `ratelimit`, their tests, `scripts/sync_shared.py`, `shared.lock`) are synced,
+- Shared files (`logsafe`, `tasks`, `ratelimit`, `feedback`, their tests, `scripts/sync_shared.py`,
+  `deploy/alpine/commit.sh`, `shared.lock`) are synced,
   never hand-edited: `python scripts/sync_shared.py --update`. CI job `shared-drift` enforces it.
 - Every unverified protocol claim is a `# ASSUMPTION <id>` comment (ids in spec 13), listed in README and
   `HARDWARE_VALIDATION.md`; `test_assumptions` checks this.
