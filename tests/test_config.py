@@ -65,6 +65,21 @@ def test_strip_prefixes(tmp_path: Path) -> None:
     assert "strip_prefixes" in bad.problems[0].sentence
 
 
+def test_include_systems(tmp_path: Path) -> None:
+    (dev,) = load_devices(write(tmp_path, "devices:\n  - {name: x, host: example.com}\n")).devices
+    assert dev.include_systems == ()
+    text = "devices:\n  - {name: x, host: example.com, include_systems: [Script, NoSuchSystem]}\n"
+    (dev,) = load_devices(write(tmp_path, text)).devices
+    assert dev.include_systems == ("Script", "NoSuchSystem")  # unknown ids are fine
+
+
+@pytest.mark.parametrize("bad", ["Script", "[1]", "[[Script]]", "['']", "{a: b}"])
+def test_include_systems_wrong_type_is_a_sentence_on_the_card(tmp_path: Path, bad: str) -> None:
+    result = load_devices(write(tmp_path, f"devices:\n  - {{name: x, host: example.com, include_systems: {bad}}}\n"))
+    assert result.devices == ()
+    assert "include_systems must be a list of system ids" in result.problems[0].sentence
+
+
 def test_bad_entry_does_not_block_others(tmp_path: Path) -> None:
     result = load_devices(write(tmp_path, MIXED))
     assert [d.name for d in result.devices] == ["office"]

@@ -1,0 +1,68 @@
+{
+  "name": "Script Shelf",
+  "model": "MiSTer FPGA",
+  "systems": [
+    {
+      "id": "SNES",
+      "name": "Super Nintendo",
+      "manufacturer": "Nintendo",
+      "releaseDate": "1990-11-21"
+    },
+    {
+      "id": "Script",
+      "name": "Script"
+    }
+  ],
+  "launchers": [
+    {
+      "id": "snes",
+      "systemId": "SNES",
+      "available": true
+    },
+    {
+      "id": "script",
+      "systemId": "Script",
+      "available": true
+    }
+  ],
+  "media": [
+    {
+      "mediaId": 301,
+      "titleId": 301,
+      "name": "ActRaiser",
+      "system": {
+        "id": "SNES",
+        "name": "Super Nintendo"
+      },
+      "path": "/media/fat/games/SNES/ActRaiser (USA).sfc",
+      "relativePath": "SNES/ActRaiser (USA).sfc",
+      "zapScript": "SNES/ActRaiser (USA).sfc",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "sfc",
+          "type": "extension"
+        }
+      ]
+    },
+    {
+      "mediaId": 302,
+      "titleId": 302,
+      "name": "update_all",
+      "system": {
+        "id": "Script",
+        "name": "Script"
+      },
+      "path": "/media/fat/Scripts/update_all.sh",
+      "relativePath": "Script/update_all.sh",
+      "zapScript": "Script/update_all.sh",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "sh",
+          "type": "extension"
+        }
+      ]
+    }
+  ]
+}

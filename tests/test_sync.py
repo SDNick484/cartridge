@@ -1,10 +1,13 @@
 import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
+import yaml
 
 from cartridge.catalog import Catalog, SyncRateLimited, utcnow
+from cartridge.config import load_devices
 from cartridge.db import Database
 from cartridge.events import EventHub
 from cartridge.ids import game_id
@@ -301,3 +304,31 @@ async def test_sync_where_nothing_has_a_usable_path_fails_and_flips_nothing(
         "check strip_prefixes in devices.yaml (see README)."
     )
     assert media_rows(db, "family-room") == before and all(p for _, p in before.values())
+
+
+async def test_newly_excluded_system_goes_through_the_no_longer_present_path(
+    sim: Simulation, db: Database, tmp_path: Path
+) -> None:
+    dev = await sim.add("script_shelf")
+    script = game_id("Script", "update_all.sh")
+    for include in (True, False):
+        doc = yaml.safe_load(sim.devices_yaml())
+        (entry,) = (e for e in doc["devices"] if e["name"] == dev.name)
+        if include:
+            entry["include_systems"] = ["Script"]
+        path = tmp_path / "devices.yaml"
+        path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+        reg = DeviceRegistry(load_devices(path))
+        await reg.start()
+        try:
+            for _ in range(500):
+                if reg.status(dev.name).online:
+                    break
+                await asyncio.sleep(0.01)
+            cat, _ = make(db, reg)
+            result = await cat.sync(dev.name)
+        finally:
+            await reg.close()
+        assert result.status == "ok"
+        assert media_rows(db, dev.name)[script][1] is include
+        assert result.missing == (0 if include else 1)

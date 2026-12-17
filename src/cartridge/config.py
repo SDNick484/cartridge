@@ -48,6 +48,7 @@ class DeviceConfig:
     auth: Literal["legacy"] = "legacy"
     strip_prefixes: tuple[str, ...] = ()
     pre_launch: PreLaunchHook | None = None
+    include_systems: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -286,6 +287,11 @@ def _check_entry(label: str, raw: dict[str, Any], seen: set[str]) -> tuple[Devic
     pre_launch, hook_errs = _check_pre_launch(label, raw.get("pre_launch"))
     errs.extend(hook_errs)
 
+    include = raw.get("include_systems", [])
+    if not isinstance(include, list) or not all(isinstance(i, str) and i.strip() for i in include):
+        errs.append(f"{label}: include_systems must be a list of system ids, such as [Script].")
+        include = []
+
     label_text = _text(raw.get("label")) or name
     model = _text(raw.get("model"))
     if errs or good_name is None:
@@ -302,6 +308,7 @@ def _check_entry(label: str, raw: dict[str, Any], seen: set[str]) -> tuple[Devic
             auth="legacy",
             strip_prefixes=tuple(prefixes),
             pre_launch=pre_launch,
+            include_systems=tuple(i.strip() for i in include),
         ),
         errs,
         good_name,
