@@ -23,6 +23,8 @@ Zaparoo Core, shows it as a cover-art grid, and launches games on a chosen devic
 - `access.py`: Cloudflare Access JWT verification for the remote app.
 - `core.py`: composes the core and runs background loops (syncs, history ingest, event fan-out).
 - `cli.py`: `cartridge serve | check | sync | simulate`.
+- `__main__.py`: `python -m cartridge`, how the service starts (never the console script).
+- `release.py`: the running commit, from `COMMIT` beside the venv, for the LAN `/healthz`.
 - `targets/`: `base.py` (`LaunchTarget`), `zaparoo.py` (the Zaparoo target).
 - `web/`: `common.py` (shared routes and helpers), `dto.py` (the TypedDict DTOs), `lan.py`, `remote.py`.
 - `sim/`: `fake_zaparoo.py`, `harness.py`, `fixtures/*.json` (hardware-free simulator).
@@ -32,7 +34,8 @@ Zaparoo Core, shows it as a cover-art grid, and launches games on a chosen devic
   (`feedback.py` is carried unregistered: nothing uses it).
 
 Outside `src/`: `tests/helpers.py` (shared test helpers), `tests/e2e/` (Playwright, run with `-m e2e`), `deploy/alpine/`
-(install, OpenRC service, smoke test), `HARDWARE_VALIDATION.md`.
+(install, OpenRC service, smoke test), `deploy/app.toml` and `deploy/release/` (ha-deploy release mode: manifest, build,
+CI rehearsal), `HARDWARE_VALIDATION.md`.
 
 ## Guardrails
 

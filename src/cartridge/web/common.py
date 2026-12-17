@@ -21,6 +21,7 @@ from cartridge.core import Core
 from cartridge.errors import ApiError
 from cartridge.events import Event, TooManyClients
 from cartridge.ids import is_game_id
+from cartridge.release import commit_file, read_commit
 from cartridge.web.dto import (
     GamePageDTO,
     Mode,
@@ -156,10 +157,15 @@ def read_routes(core: Core, mode: Mode, *, ping_seconds: float = PING_SECONDS) -
         page = resources.files("cartridge").joinpath("static", "index.html")
         return HTMLResponse(page.read_bytes())
 
+    commit_path = commit_file()  # fixed per process; the file itself is read on every request
+
     async def healthz(request: Request) -> Response:
-        if core.db.ping():
-            return JSONResponse({"status": "ok"})
-        return JSONResponse({"status": "not_ready"}, 503)
+        # LAN only (spec 9.5): the commit is what ha-deploy checks after a deploy, over loopback.
+        ready = core.db.ping()
+        body = {"status": "ok" if ready else "not_ready"}
+        if (commit := read_commit(commit_path)) is not None:
+            body["commit"] = commit
+        return JSONResponse(body, 200 if ready else 503)
 
     async def config(request: Request) -> Response:
         return JSONResponse(config_dto(core, mode))

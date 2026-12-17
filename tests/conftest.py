@@ -1,4 +1,5 @@
 import asyncio
+import sys
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
@@ -9,8 +10,29 @@ from cartridge.config import load_devices, load_settings
 from cartridge.core import Background, Core, build_core, close_core
 from cartridge.db import Database
 from cartridge.registry import DeviceRegistry
+from cartridge.release import commit_file
 from cartridge.sim.harness import SimDevice, Simulation
 from cartridge.web.lan import build_lan_app
+
+
+@pytest.fixture(autouse=True)
+def _no_release_commit(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """/healthz reports no commit unless a test asks for one (``release_tree``), whatever sits beside the venv."""
+    missing = tmp_path_factory.getbasetemp() / "no-release" / "COMMIT"
+    monkeypatch.setattr("cartridge.web.common.commit_file", lambda: missing)
+
+
+@pytest.fixture
+def release_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _no_release_commit: None) -> Path:
+    """A release directory whose venv is the running interpreter's prefix, as under /opt/cartridge/releases/<sha>.
+
+    Apps built after this find their COMMIT the real way, from ``sys.prefix``; write it into the returned directory.
+    """
+    root = tmp_path / "release"  # _no_release_commit is named so its stand-in is in place first, then replaced
+    (root / "venv").mkdir(parents=True)
+    monkeypatch.setattr(sys, "prefix", str(root / "venv"))
+    monkeypatch.setattr("cartridge.web.common.commit_file", commit_file)
+    return root
 
 
 @pytest.fixture

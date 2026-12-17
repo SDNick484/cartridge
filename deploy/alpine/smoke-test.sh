@@ -56,8 +56,12 @@ chmod 0640 /etc/conf.d/cartridge
 # service `need`s) is provided by the host.
 printf 'rc_sys="docker"\nrc_provide="loopback net"\n' >>/etc/rc.conf
 mkdir -p /run/openrc && touch /run/openrc/softlevel
+now() { python3 -c 'import time; print(f"{time.time():.1f}")'; }
+started=$(now)
 rc-service cartridge start
 for _ in $(seq 50); do curl -fsS http://127.0.0.1:8770/healthz && break; sleep 0.2; done
+# A cold start, for deploy/app.toml's health_timeout_s (ha-deploy's wait for /healthz after a restart)
+echo "cold start to /healthz: $(python3 -c "print(f'{$(now) - $started:.1f}')") s"
 rc-service cartridge status
 
 STEP='lan app'

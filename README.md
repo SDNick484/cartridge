@@ -69,7 +69,7 @@ git clone https://github.com/SDNick484/cartridge && cd cartridge
 sh deploy/alpine/install.sh "$PWD"
 ```
 
-`install.sh` is idempotent. It installs `python3` and `py3-pip`, creates the `cartridge` user, builds a virtualenv in `/opt/cartridge/venv`, and installs the OpenRC service. Re-running it upgrades the code and keeps your settings, devices and data; after an upgrade run `rc-service cartridge restart`. It never overwrites an existing `/etc/conf.d/cartridge` or `/etc/cartridge/devices.yaml`.
+`install.sh` is idempotent. It installs `python3`, `py3-pip` and `git`, creates the `cartridge` user, builds a virtualenv in `/opt/cartridge/venv`, stamps the installed commit in `/opt/cartridge/COMMIT` (the checkout's `HEAD`; the LAN app's `/healthz` reports it), and installs the OpenRC service. Re-running it upgrades the code and keeps your settings, devices and data; after an upgrade run `rc-service cartridge restart`. It never overwrites an existing `/etc/conf.d/cartridge` or `/etc/cartridge/devices.yaml`.
 
 | Path | What | Owner and mode |
 |---|---|---|
@@ -85,9 +85,41 @@ su -s /bin/sh cartridge -c '/opt/cartridge/run.sh check'
 rc-update add cartridge default && rc-service cartridge start
 ```
 
-The app listens on `LAN_BIND` (default `0.0.0.0:8770`). `/opt/cartridge/run.sh` loads `/etc/conf.d/cartridge` and runs `cartridge serve`; it is the one place settings are loaded, so they reach the process however OpenRC starts it. `run.sh` with an argument runs that subcommand with the same settings.
+The app listens on `LAN_BIND` (default `0.0.0.0:8770`). `/opt/cartridge/run.sh` loads `/etc/conf.d/cartridge` and runs `python -m cartridge serve` from the venv beside it; it is the one place settings are loaded, so they reach the process however OpenRC starts it. `run.sh` with an argument runs that subcommand with the same settings.
+
+To have every green merge to `main` deployed for you instead, see [Continuous deployment](#continuous-deployment). Once a host is adopted the code runs from `/opt/cartridge/current`, so the commands above become `/opt/cartridge/current/run.sh check` and so on; settings, devices and data stay where they are.
 
 The smoke test (`deploy/alpine/smoke-test.sh`) runs the whole install in a stock `python:3.12-alpine` container against simulated devices. CI runs it as the `alpine` job.
+
+## Continuous deployment
+
+[ha-deploy](https://github.com/SDNick484/ha-deploy)'s release mode can build, deploy, verify and roll back every green merge to `main` on the host. This repo meets its contract (`docs/contract.md` there):
+
+- **`deploy/app.toml`**, the manifest: the `cartridge` user and service, the init script `deploy/alpine/cartridge.initd`, the `python3` package, the data directory `/var/lib/cartridge` (snapshotted before each deploy, without the artwork cache in `art/`, which is refetched on a miss), and the build command. The database migrates when the server starts, so there is no `migrate` step. Nothing in it is host specific.
+- **`deploy/release/build.sh`**, the build: run unprivileged from a read-only export of the commit, it makes a relocatable venv (`python3 -m venv --copies`) with this commit installed, plus `run.sh`. ha-deploy installs it as `/opt/cartridge/releases/<sha>` with a `COMMIT` file, and points `/opt/cartridge/current` at the running one.
+- **One init script and one `run.sh` for both layouts.** The init script runs `/opt/cartridge/current/run.sh` when there is one, and `/opt/cartridge/run.sh` (the `install.sh` layout) otherwise. `run.sh` starts `python -m cartridge` from the venv beside its own resolved path, so the server keeps running, and reporting, the release it started from.
+- **`/healthz` on the LAN app reports the commit**: `{"status": "ok", "commit": "<40 hex digits>"}`, read from the `COMMIT` file beside the running venv on every request, also on a 503. The remote app's `/healthz` never does (it is answered before Access and returns no data).
+- **CI rehearses it**: the `release` job runs `deploy/release/rehearse.sh`, a real adopt, deploy, and rollback with ha-deploy pinned to a commit, over a plain `install.sh` install, in the Alpine release of the deploy host. The `alpine` job is the smoke test above.
+
+The deployer checks health on loopback, so the LAN app must listen there: keep `LAN_BIND` on a wildcard address (the default `0.0.0.0`) or `127.0.0.1`, and the health URL's port is the host's own `LAN_BIND` port. The default `LAN_HOSTS` already includes `127.0.0.1`; **a custom `LAN_HOSTS` must include `127.0.0.1`**, or `/healthz` answers 403 and every deploy is rolled back. If `DATA_DIR` is not `/var/lib/cartridge`, release mode doesn't fit as is: the manifest's `data_dirs` names that directory.
+
+The registry line on the host (`/etc/ha-deploy/projects.conf`), with `<owner>` the GitHub owner and the port your `LAN_BIND` uses:
+
+```
+cartridge name="Cartridge" mode=release repo=<owner>/cartridge src=/srv/apps/cartridge dest=/opt/cartridge service=cartridge user=cartridge health=http://127.0.0.1:8770/healthz data=/var/lib/cartridge checks="release,alpine"
+```
+
+Adopting a host that runs a plain `install.sh` install, once:
+
+1. Merge, and wait for CI on `main` (`release` and `alpine` among the checks).
+2. On the host as `deploy`, clone the repo if it isn't there, or update it: `su -s /bin/sh deploy -c 'git clone https://github.com/<owner>/cartridge /srv/apps/cartridge'`, or `su -s /bin/sh deploy -c 'git -C /srv/apps/cartridge pull --ff-only'`.
+3. As root, add the line above to `/etc/ha-deploy/projects.conf` (`vim /etc/ha-deploy/projects.conf`), with the health URL on the port this host's `LAN_BIND` uses.
+4. Check it and reload: `su -s /bin/sh deploy -c 'ha-deploy manifest-check /srv/apps/cartridge/deploy/app.toml --project cartridge'`, then `rc-service ha-deploy reload`.
+5. Adopt, watching each step: `su -s /bin/sh deploy -c 'ha-deploy adopt cartridge --sha <sha>'`. An install made before this change reports no commit, so `--sha` is needed, and it must be a commit that has `deploy/app.toml`, since adopt builds release zero from it: use `main` as merged in step 1 (`git -C /srv/apps/cartridge rev-parse HEAD`). An install made with this change reports its commit, and `--sha` can be left out.
+6. `rc-update add cartridge default` if it isn't set already, and confirm the commit: `curl -s http://127.0.0.1:8770/healthz`.
+7. Later, once it has run from `current` for a while, remove what the old install left in `/opt/cartridge` beside `releases/` and `current`: `rm -rf /opt/cartridge/venv /opt/cartridge/run.sh /opt/cartridge/COMMIT`.
+
+From then on ha-deploy deploys each green merge (`ha-deploy poll`) and rolls back one that doesn't report its commit within `health_timeout_s`. Re-running `install.sh` on an adopted host changes nothing that runs.
 
 ## cloudflared and Access
 
