@@ -5,7 +5,8 @@ import { registerSheet, toast } from "./dom.js";
 import { initContinue, refreshContinue, showingContinue } from "./continue.js";
 import { initDevices, setDevices, updateDevice } from "./devices.js";
 import { initFocus } from "./focus.js";
-import { initGrid, loadChips, refresh, reload, setSynced, showingRecent } from "./grid.js";
+import { initGrid, loadChips, refresh, reload, reloadRibbon, setSynced, showingRecent } from "./grid.js";
+import { initRibbon } from "./ribbon.js";
 import { initSheet, openGame } from "./sheet.js";
 import { initStats, refreshStats } from "./stats.js";
 
@@ -103,6 +104,16 @@ async function main() {
     { button: $("stats-open"), dialog: $("stats-sheet"), period: $("stats-period"), body: $("stats-body") },
     { open: openGame },
   );
+  initRibbon(
+    {
+      dialog: $("ribbon-sheet"),
+      list: $("ribbon-list"),
+      error: $("ribbon-error"),
+      save: $("ribbon-save"),
+      reset: $("ribbon-reset"),
+    },
+    { isRemote, changed: reloadRibbon },
+  );
   await loadChips();
   reload();
 
@@ -114,6 +125,8 @@ async function main() {
         // After a reconnect the grid stays put unless the empty "never synced" state became stale.
         if (wasDown && (await syncedFlipped())) reload();
         wasDown = false;
+      } else if (type === "ribbon") {
+        reloadRibbon(); // another browser (or this one) saved or reset the ribbon
       } else if (type === "device") {
         updateDevice(data);
         if (showingRecent()) refresh(); // history ingest announces itself as a device event

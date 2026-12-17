@@ -148,3 +148,60 @@ async def test_pinned_lists_only_ribbon_systems_and_leaves_the_rest_findable(cat
     for _ in range(40):
         picked = cat.pick(pinned, device=None)
         assert picked is not None and picked.system_id in {"SNES", "Genesis"}
+
+
+# -- the ribbon chosen in the browser (spec 6.3, 10) -------------------------------------------------------------
+
+
+async def test_a_stored_ribbon_beats_the_configured_one_and_reset_falls_back(
+    sim: Simulation, db: Database, registry: DeviceRegistry
+) -> None:
+    c = Catalog(db, registry, EventHub(), ribbon=["Genesis"])
+    await c.sync("family-room")
+    await c.sync("office")
+    assert (c.ribbon, c.ribbon_stored) == (("genesis",), False)
+    c.set_ribbon(["SNES", "NES"])
+    assert (c.ribbon, c.ribbon_stored) == (("snes", "nes"), True)  # at once, in the order given
+    assert [(s.id, s.pinned) for s in c.systems()] == [("SNES", True), ("NES", True), ("Genesis", False)]
+    assert {i.system_id for i in c.games(GameFilter(pinned=True), device=None, offset=0, limit=100).items} == {
+        "SNES",
+        "NES",
+    }
+    assert Catalog(db, registry, EventHub(), ribbon=["Genesis"]).ribbon == ("snes", "nes")  # it survives a restart
+    c.set_ribbon([])  # stored, and it means every system: the configured Genesis is not used
+    assert (c.ribbon, c.ribbon_stored) == ((), True) and all(s.pinned for s in c.systems())
+    assert c.reset_ribbon() is True
+    assert (c.ribbon, c.ribbon_stored) == (("genesis",), False)
+    assert [(s.id, s.pinned) for s in c.systems()] == [("Genesis", True), ("NES", False), ("SNES", False)]
+    assert c.reset_ribbon() is False  # nothing stored any more
+
+
+async def test_a_stored_id_whose_system_has_gone_is_skipped(cat: Catalog, db: Database) -> None:
+    cat.set_ribbon(["SNES", "Saturn"])  # no device reports Saturn (any more)
+    assert [(s.id, s.pinned) for s in cat.systems()] == [("SNES", True), ("Genesis", False), ("NES", False)]
+    page = cat.games(GameFilter(pinned=True), device=None, offset=0, limit=100)
+    assert {i.system_id for i in page.items} == {"SNES"}
+
+
+async def test_a_stored_value_that_is_not_a_list_of_text_counts_as_none(
+    sim: Simulation, db: Database, registry: DeviceRegistry
+) -> None:
+    db.set_setting("ribbon", {"systems": ["SNES"]}, "t")
+    assert Catalog(db, registry, EventHub(), ribbon=["Genesis"]).ribbon == ("genesis",)
+    db.set_setting("ribbon", ["SNES", 3], "t")
+    c = Catalog(db, registry, EventHub(), ribbon=["Genesis"])
+    assert (c.ribbon, c.ribbon_stored) == (("genesis",), False)
+
+
+async def test_system_ids_are_those_with_games_as_the_catalog_spells_them(cat: Catalog) -> None:
+    assert cat.system_ids() == {"genesis": "Genesis", "nes": "NES", "snes": "SNES"}
+
+
+async def test_announcing_the_ribbon_sends_one_event_with_no_data(
+    sim: Simulation, db: Database, registry: DeviceRegistry
+) -> None:
+    hub = EventHub()
+    c = Catalog(db, registry, hub)
+    async with hub.subscribe("lan") as events:
+        c.announce_ribbon()
+        assert await anext(events) == {"type": "ribbon"}

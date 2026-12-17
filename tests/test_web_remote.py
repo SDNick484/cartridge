@@ -18,7 +18,7 @@ from cartridge.sim.harness import Simulation
 from cartridge.web.common import SECURITY_HEADERS, read_routes
 from cartridge.web.lan import LAN_WRITE_ROUTES
 from cartridge.web.remote import build_remote_app
-from tests.helpers import jwt_header, make_verifier, scope, token
+from tests.helpers import W, jwt_header, make_verifier, scope, token, wait_for
 
 pytestmark = pytest.mark.anyio
 
@@ -207,6 +207,39 @@ async def test_remote_has_the_same_ribbon(core: Core, lan: httpx.AsyncClient, re
     assert {g["system_id"] for g in pinned["games"]} == {"Genesis", "SNES"}
     random = await remote.get("/api/games/random", params={"pinned": "1"}, headers=jwt_header())
     assert random.status_code == 200 and random.json()["system_id"] in {"Genesis", "SNES"}
+
+
+async def test_remote_shows_the_ribbon_chosen_on_the_lan_and_cannot_change_it(
+    core: Core, lan: httpx.AsyncClient, remote: httpx.AsyncClient
+) -> None:
+    put = await lan.put("/api/ribbon", content=json.dumps({"systems": ["snes", "nes"]}), headers=W)
+    assert put.status_code == 200
+    systems = (await remote.get("/api/systems", headers=jwt_header())).json()
+    assert [(s["id"], s["pinned"]) for s in systems] == [("SNES", True), ("NES", True), ("Genesis", False)]
+    config = (await remote.get("/api/config", headers=jwt_header())).json()
+    assert config["mode"] == "remote" and config["ribbon_stored"] is True
+    for method in ("PUT", "DELETE"):  # the remote app has no such route (every LAN write route is also covered above)
+        r = await remote.request(method, "/api/ribbon", content=b'{"systems": []}', headers={**jwt_header(), **W})
+        assert r.status_code == 404 and r.json()["code"] == "not_found"
+    assert core.catalog.ribbon == ("snes", "nes")
+
+
+async def test_remote_browsers_get_the_ribbon_event(core: Core, lan: httpx.AsyncClient) -> None:
+    app = build_remote_app(core, make_verifier())
+    inbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    frames: list[bytes] = []
+
+    async def send(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.body":
+            frames.append(message.get("body", b""))
+
+    headers = [(b"host", b"games.example.com"), (b"cf-access-jwt-assertion", token().encode())]
+    task = asyncio.create_task(app(scope("/api/events", headers), inbox.get, send))
+    await wait_for(lambda: core.hub.client_count("remote") == 1)
+    await lan.put("/api/ribbon", content=json.dumps({"systems": ["SNES"]}), headers=W)
+    await wait_for(lambda: b"event: ribbon\ndata: {}\n\n" in b"".join(frames))
+    inbox.put_nowait({"type": "http.disconnect"})
+    await asyncio.wait_for(task, 5)
 
 
 async def test_a_game_carries_its_play_history_on_the_remote_app_too(remote: httpx.AsyncClient) -> None:

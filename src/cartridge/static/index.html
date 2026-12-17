@@ -102,6 +102,20 @@
   <div id="stats-body" class="stats"></div>
 </dialog>
 
+<dialog id="ribbon-sheet" class="sheet" aria-labelledby="ribbon-heading">
+  <div class="sheet-bar">
+    <h2 id="ribbon-heading">Edit ribbon</h2>
+    <button class="btn" type="button" data-close>Cancel</button>
+  </div>
+  <p id="ribbon-hint" class="muted">Check the systems to show on the ribbon, and move them into the order you want. With none checked, every system is on the ribbon.</p>
+  <p id="ribbon-error" class="error" role="alert" hidden></p>
+  <ul id="ribbon-list" class="ribbon-list plain"></ul>
+  <div class="actions">
+    <button id="ribbon-reset" class="btn" type="button" hidden>Reset to default</button>
+    <button id="ribbon-save" class="btn primary" type="button">Save</button>
+  </div>
+</dialog>
+
 <dialog id="confirm-sheet" class="sheet small" aria-label="Please confirm">
   <form method="dialog">
     <div id="confirm-body" class="confirm-body"></div>

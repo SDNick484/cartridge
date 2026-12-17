@@ -34,6 +34,7 @@ Zaparoo Core, shows it as a cover-art grid, and launches games on a chosen devic
 - `sim/`: `fake_zaparoo.py`, `harness.py`, `fixtures/*.json` (hardware-free simulator).
 - `sim/hook_receiver.py`: a local pre-launch hook receiver for `cartridge simulate --pre-launch-hook`.
 - `static/`: browser UI (plain ES modules, no build step; `dom.js` DOM helpers, `clipboard.js` pasted and clipboard images, `sheet.js` launch sheet, `stats.js` the Stats sheet, `continue.js` the Continue playing row) and the bundled font.
+- `static/ribbon.js`: the ribbon editor (LAN app only; opened by the `edit-ribbon` event, one `ribbonRow` function per row).
 - `logsafe.py`, `tasks.py`, `ratelimit.py`, `feedback.py`: synced from mcp-server-shared, never edited
   (`feedback.py` is carried unregistered: nothing uses it).
 
@@ -57,6 +58,8 @@ CI rehearsal), `HARDWARE_VALIDATION.md`.
   one in flight per device; at most 50 SSE clients per app.
 - Cover uploads (spec 8.4, 9.6) share one bucket: burst 10, then 1 per 5 s, taken before the body is read. Uploads
   live in `DATA_DIR/uploads`, beside the art cache and never inside it; nothing automatic replaces one.
+- Settings written from the browser (spec 9.6, 10: the ribbon today) share one bucket: burst 10, then 1 per 5 s, taken first
+  with `take_settings_write` before the body is read. A new settings route takes from the same bucket and never has its own.
 - The LAN app refuses proxied requests, enforces the Host allow-list and the write guards, and never sends CORS headers.
 - Strict CSP, exactly `default-src 'self'; img-src 'self' data:; connect-src 'self'`: no inline script, no CDNs.
 - Log to stderr via `logsafe`; never log request bodies.

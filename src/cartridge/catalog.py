@@ -349,6 +349,15 @@ def _union(per_member: list[Availability]) -> Availability:
     return Availability(False, "not_on_device")
 
 
+RIBBON_KEY = "ribbon"  # the settings row that holds the ribbon chosen in the browser
+RIBBON_MAX = 200  # system ids in one stored ribbon
+
+
+def _ribbon_ids(ids: Sequence[str]) -> tuple[str, ...]:
+    """Lower-cased, first occurrence kept, order kept."""
+    return tuple(dict.fromkeys(i.lower() for i in ids))
+
+
 class SyncRateLimited(Exception):
     def __init__(self, wait: float) -> None:
         super().__init__(f"A sync was requested too recently; try again in {max(wait, 1):.0f}s.")
@@ -367,13 +376,18 @@ class Catalog:
         ribbon: Sequence[str] = (),
     ) -> None:
         self.db = db
-        self.ribbon = tuple(r.lower() for r in ribbon)  # system ids in ribbon order; empty = every system is pinned
+        # The ribbon in effect, read by everything that lists or narrows: system ids in ribbon order, lower-cased;
+        # empty = every system is pinned. The one place it is written is `_apply_ribbon` (spec 10).
+        self._configured_ribbon = _ribbon_ids(ribbon)
+        self.ribbon = self._configured_ribbon
+        self.ribbon_stored = False  # True while a ribbon chosen in the browser is in effect
         self.registry = registry
         self.hub = hub
         self._now = now
         self._running: dict[str, asyncio.Task[SyncResult]] = {}
         self._asking: dict[str, asyncio.Task[AboutRow | None]] = {}  # game id -> its media.meta read in flight
         self._sync_now = KeyedTokenBucket(SYNC_NOW_BURST, SYNC_NOW_REFILL_PER_SECOND, clock=clock)
+        self._apply_ribbon()
         with self.db.transaction():
             self.regroup()
 
@@ -857,6 +871,39 @@ class Catalog:
         place = {sid: i for i, sid in enumerate(self.ribbon)}
         items = [SystemItem(s.id, s.name, s.manufacturer, s.game_count, s.id.lower() in place) for s in rows]
         return sorted(items, key=lambda s: place.get(s.id.lower(), len(place)))  # stable: the rest keep their order
+
+    # -- the ribbon chosen in the browser (spec 6.3, 10) ----------------------------------------------
+
+    def _apply_ribbon(self) -> None:
+        """Put the stored ribbon in effect, else the configured one. A stored value that is not a list of text
+        (a hand-edited database) counts as none stored."""
+        stored = self.db.get_setting(RIBBON_KEY)
+        if isinstance(stored, list) and all(isinstance(i, str) for i in stored):
+            self.ribbon, self.ribbon_stored = _ribbon_ids(stored), True
+        else:
+            self.ribbon, self.ribbon_stored = self._configured_ribbon, False
+
+    def system_ids(self) -> dict[str, str]:
+        """Every system with games, as {lower-case id: the id as the catalog spells it}."""
+        return {s.id.lower(): s.id for s in self.db.systems_with_games()}
+
+    def set_ribbon(self, ids: Sequence[str]) -> None:
+        """Store the ribbon (an empty list means every system) and use it from the next read on.
+
+        The caller has checked ``ids`` against ``system_ids``; they are stored as given.
+        """
+        self.db.set_setting(RIBBON_KEY, list(ids), self._stamp())
+        self._apply_ribbon()
+
+    def reset_ribbon(self) -> bool:
+        """Delete the stored ribbon so the configured one applies again; False when none was stored."""
+        removed = self.db.delete_setting(RIBBON_KEY)
+        self._apply_ribbon()
+        return removed
+
+    def announce_ribbon(self) -> None:
+        """Tell every open browser to read the ribbon again. The event carries nothing but its type."""
+        self.hub.publish({"type": "ribbon"})
 
     def set_favorite(self, game_id: str, on: bool) -> bool:
         if self.db.game(game_id) is None:

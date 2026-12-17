@@ -287,6 +287,7 @@ async def test_config_and_devices(lan: httpx.AsyncClient) -> None:
         "version": "0.1.0",
         "devices_configured": 2,
         "synced": True,
+        "ribbon_stored": False,
     }
     devices = (await lan.get("/api/devices")).json()
     assert [d["name"] for d in devices] == ["family-room", "office"]
@@ -591,7 +592,9 @@ def test_write_route_table() -> None:
     assert ("DELETE", "/api/favorites/{id}") in LAN_WRITE_ROUTES
     assert ("PUT", "/api/games/{id}/art") in LAN_WRITE_ROUTES
     assert ("DELETE", "/api/games/{id}/art") in LAN_WRITE_ROUTES
-    assert len(LAN_WRITE_ROUTES) == 7
+    assert ("PUT", "/api/ribbon") in LAN_WRITE_ROUTES
+    assert ("DELETE", "/api/ribbon") in LAN_WRITE_ROUTES
+    assert len(LAN_WRITE_ROUTES) == 9
 
 
 # -- art ------------------------------------------------------------------------------------------
@@ -1064,6 +1067,162 @@ async def test_random_game_honors_pinned(core: Core, lan: httpx.AsyncClient) -> 
     assert r.status_code == 404 and r.json()["code"] == "no_match"
     unpinned = {(await lan.get("/api/games/random")).json()["system_id"] for _ in range(80)}
     assert unpinned > {"SNES"}
+
+
+# -- choosing the ribbon from the browser (spec 9.5, 9.6, 10) -----------------------------------------------
+
+
+def ids(systems: list[dict[str, Any]], *, pinned: bool = True) -> list[str]:
+    return [s["id"] for s in systems if s["pinned"] is pinned]
+
+
+async def test_put_ribbon_stores_the_choice_and_applies_it_at_once(core: Core, lan: httpx.AsyncClient) -> None:
+    assert (await lan.get("/api/config")).json()["ribbon_stored"] is False
+    r = await lan.put("/api/ribbon", content=json.dumps({"systems": ["snes", "Genesis"]}), headers=W)
+    assert r.status_code == 200 and r.json() == {
+        "systems": ["SNES", "Genesis"],
+        "stored": True,
+    }  # as the catalog spells them
+    systems = (await lan.get("/api/systems")).json()
+    assert ids(systems) == ["SNES", "Genesis"] and ids(systems, pinned=False) == ["NES"]  # no restart, no reload
+    pinned = (await lan.get("/api/games", params={"pinned": "1", "limit": 500})).json()
+    assert {g["system_id"] for g in pinned["games"]} == {"SNES", "Genesis"}
+    assert (await lan.get("/api/config")).json()["ribbon_stored"] is True
+    assert core.db.get_setting("ribbon") == ["SNES", "Genesis"]
+    r = await lan.put("/api/ribbon", content=json.dumps({"systems": ["NES"]}), headers=W)  # replaces
+    assert r.status_code == 200 and ids((await lan.get("/api/systems")).json()) == ["NES"]
+
+
+async def test_an_empty_ribbon_is_valid_and_means_every_system(core: Core, lan: httpx.AsyncClient) -> None:
+    core.catalog.ribbon = ("snes",)  # whatever the file said, the stored empty one wins
+    r = await lan.put("/api/ribbon", content=json.dumps({"systems": []}), headers=W)
+    assert r.status_code == 200 and r.json() == {"systems": [], "stored": True}
+    assert ids((await lan.get("/api/systems")).json()) == ["Genesis", "NES", "SNES"]
+    assert (await lan.get("/api/config")).json()["ribbon_stored"] is True
+
+
+async def test_delete_ribbon_goes_back_to_the_configured_one(core: Core, lan: httpx.AsyncClient) -> None:
+    core.catalog._configured_ribbon = ("nes",)
+    await lan.put("/api/ribbon", content=json.dumps({"systems": ["SNES"]}), headers=W)
+    assert ids((await lan.get("/api/systems")).json()) == ["SNES"]
+    r = await lan.request("DELETE", "/api/ribbon", content=b"{}", headers=W)
+    assert r.status_code == 200 and r.json() == {"stored": False}
+    assert ids((await lan.get("/api/systems")).json()) == ["NES"]
+    assert (await lan.get("/api/config")).json()["ribbon_stored"] is False
+    assert core.db.get_setting("ribbon") is None
+    again = await lan.request("DELETE", "/api/ribbon", content=b"{}", headers=W)
+    assert again.status_code == 404 and again.json()["code"] == "no_ribbon"
+    assert set(again.json()) == {"code", "message"}
+
+
+async def test_delete_ribbon_takes_no_body(lan: httpx.AsyncClient) -> None:
+    await lan.put("/api/ribbon", content=json.dumps({"systems": ["SNES"]}), headers=W)
+    r = await lan.request("DELETE", "/api/ribbon", content=b'{"systems": []}', headers=W)
+    assert r.status_code == 400 and r.json()["code"] == "bad_request"
+
+
+@pytest.mark.parametrize(
+    ("body", "status", "code"),
+    [
+        (b"not json", 400, "bad_request"),
+        (b"[]", 400, "bad_request"),
+        (b"{}", 400, "bad_request"),
+        (b'{"systems": ["SNES"], "extra": 1}', 400, "bad_request"),
+        (b'{"system": ["SNES"]}', 400, "bad_request"),
+        (b'{"systems": "SNES"}', 400, "bad_request"),
+        (b'{"systems": null}', 400, "bad_request"),
+        (b'{"systems": ["SNES", 3]}', 400, "bad_request"),
+        (b'{"systems": ["Saturn"]}', 400, "unknown_system"),
+        (b'{"systems": ["SNES", ""]}', 400, "unknown_system"),
+        (b'{"systems": ["snes", "SNES"]}', 400, "duplicate_system"),
+        (b'{"systems": ["NES", "SNES", "nes"]}', 400, "duplicate_system"),
+    ],
+)
+async def test_put_ribbon_refusals(core: Core, lan: httpx.AsyncClient, body: bytes, status: int, code: str) -> None:
+    r = await lan.put("/api/ribbon", content=body, headers=W)
+    assert (r.status_code, r.json()["code"]) == (status, code)
+    assert set(r.json()) == {"code", "message"} and r.json()["message"].endswith(".")
+    assert core.db.get_setting("ribbon") is None  # a refusal stores nothing
+
+
+async def test_put_ribbon_refuses_more_than_200_ids_and_too_large_a_body(core: Core, lan: httpx.AsyncClient) -> None:
+    many = [f"S{n}" for n in range(201)]
+    r = await lan.put("/api/ribbon", content=json.dumps({"systems": many}), headers=W)
+    assert (r.status_code, r.json()["code"]) == (400, "too_many_systems")  # before any id is looked up
+    huge = await lan.put("/api/ribbon", content=json.dumps({"systems": ["x" * 100] * 400}), headers=W)
+    assert huge.status_code == 400 and huge.json()["code"] == "bad_request"
+    assert core.db.get_setting("ribbon") is None
+
+
+async def test_the_unknown_system_message_does_not_echo_a_long_or_odd_value(lan: httpx.AsyncClient) -> None:
+    for given in ("x" * 60, "bad\x07id"):
+        r = await lan.put("/api/ribbon", content=json.dumps({"systems": [given]}), headers=W)
+        assert r.json()["code"] == "unknown_system" and given not in r.json()["message"]
+    r = await lan.put("/api/ribbon", content=json.dumps({"systems": ["Saturn"]}), headers=W)
+    assert "'Saturn'" in r.json()["message"]
+
+
+async def test_ribbon_writes_share_a_rate_limit(core: Core, lan: httpx.AsyncClient) -> None:
+    now = [0.0]
+    core.settings_writes = TokenBucket(10, 1 / 5, clock=lambda: now[0])
+    for n in range(10):
+        r = await lan.put("/api/ribbon", content=json.dumps({"systems": ["SNES"] if n % 2 else ["NES"]}), headers=W)
+        assert r.status_code == 200, n
+    limited = await lan.put("/api/ribbon", content=json.dumps({"systems": ["SNES"]}), headers=W)
+    assert limited.status_code == 429 and limited.json()["code"] == "rate_limited"
+    assert int(limited.headers["retry-after"]) >= 1 and "wait" in limited.json()["message"]
+    assert (await lan.request("DELETE", "/api/ribbon", content=b"{}", headers=W)).status_code == 429  # the same bucket
+    assert core.db.get_setting("ribbon") == ["SNES"]  # the refused write changed nothing (the tenth was SNES)
+    now[0] += 5.0  # one token back
+    assert (await lan.request("DELETE", "/api/ribbon", content=b"{}", headers=W)).status_code == 200
+
+
+async def test_a_refused_ribbon_still_takes_a_token(core: Core, lan: httpx.AsyncClient) -> None:
+    now = [0.0]
+    core.settings_writes = TokenBucket(2, 1 / 5, clock=lambda: now[0])
+    for _ in range(2):
+        assert (await lan.put("/api/ribbon", content=b"{}", headers=W)).status_code == 400
+    assert (await lan.put("/api/ribbon", content=json.dumps({"systems": ["SNES"]}), headers=W)).status_code == 429
+
+
+async def test_ribbon_writes_do_not_use_the_cover_bucket(core: Core, lan: httpx.AsyncClient) -> None:
+    core.art.uploads = TokenBucket(1, 1 / 5, clock=lambda: 0.0)
+    core.art.uploads.take()
+    r = await lan.put("/api/ribbon", content=json.dumps({"systems": ["SNES"]}), headers=W)
+    assert r.status_code == 200
+
+
+async def test_a_ribbon_write_tells_open_browsers_with_one_event_and_no_data(
+    core: Core, lan: httpx.AsyncClient
+) -> None:
+    app = build_lan_app(core, HOSTS)
+    s = Stream(app)
+    assert await s.started() == 200
+    assert (await s.event())[0] == "hello"
+    r = await lan.put("/api/ribbon", content=json.dumps({"systems": ["SNES"]}), headers=W)
+    assert r.status_code == 200
+    assert await s.event() == ("ribbon", {})
+    await lan.request("DELETE", "/api/ribbon", content=b"{}", headers=W)
+    assert await s.event() == ("ribbon", {})
+    refused = await lan.put("/api/ribbon", content=b"{}", headers=W)
+    assert refused.status_code == 400
+    with pytest.raises(TimeoutError):  # a refusal announces nothing
+        await asyncio.wait_for(s.event(), 0.2)
+    await s.close()
+
+
+async def test_ribbon_body_is_never_logged(lan: httpx.AsyncClient, caplog: pytest.LogCaptureFixture) -> None:
+    marker = "BODY-MARKER-91c2"
+    with caplog.at_level(logging.DEBUG):
+        await lan.put("/api/ribbon", content=json.dumps({"systems": [marker]}), headers=W)
+        await lan.put("/api/ribbon", content=json.dumps({"systems": ["SNES"], marker: 1}), headers=W)
+    assert marker not in caplog.text
+
+
+async def test_ribbon_routes_refuse_the_other_methods(lan: httpx.AsyncClient) -> None:
+    for method in ("GET", "POST", "PATCH"):
+        r = await lan.request(method, "/api/ribbon", content=b"{}", headers=W)
+        assert r.status_code == 405 and r.json()["code"] == "method_not_allowed", method
 
 
 # -- a game's play history (spec 10) --------------------------------------------------------------

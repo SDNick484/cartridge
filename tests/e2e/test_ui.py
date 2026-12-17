@@ -1095,3 +1095,170 @@ def test_paste_cover_is_absent_without_clipboard_read(fresh_server: str, open_pa
     expect(page.locator("#cover-paste-hint")).to_be_visible()
     expect(page.locator("#cover-paste-hint")).to_contain_text("pasted with the keyboard")
     no_console_problems(page)
+
+
+# -- choosing the ribbon from the browser (spec 10) ----------------------------------------------------------------
+
+
+def ribbon_keys(page: Page) -> list[str | None]:
+    return [c.get_attribute("data-key") for c in page.locator("#chips .chip").all()]
+
+
+def home_systems(page: Page) -> set[str]:
+    return {t.locator(".tile-sub").first.inner_text() for t in tiles(page).all()}
+
+
+def shown_eventually(page: Page, systems: set[str]) -> None:
+    """The home grid's systems, once the reload that follows a change has drawn them."""
+    deadline = time.monotonic() + 10
+    while home_systems(page) != systems:
+        assert time.monotonic() < deadline, f"the grid still shows {home_systems(page)}"
+        page.wait_for_timeout(100)
+
+
+def test_edit_the_ribbon_save_and_reset_without_a_reload(ribbon_server: str, open_page: OpenPage) -> None:
+    page = open_page(ribbon_server, 1280, 900)
+    expect(tiles(page).first).to_be_visible()
+    page.wait_for_load_state("networkidle")
+    page.evaluate("window.__stillHere = true")  # a reload would clear it
+    assert ribbon_keys(page) == ["all", "favorites", "recent", "system:Genesis", "system:SNES", "others"]
+    assert home_systems(page) == {"Genesis", "Super Nintendo"}
+
+    page.get_by_role("button", name="Edit ribbon").first.click()
+    sheet = page.locator("#ribbon-sheet")
+    expect(sheet).to_be_visible()
+    rows = sheet.locator(".ribbon-row")
+    expect(rows).to_have_count(3)
+    assert [r.locator(".ribbon-name").inner_text() for r in rows.all()] == ["Genesis", "Super Nintendo", "NES"]
+    expect(rows.first.locator("img")).to_have_attribute("src", re.compile(r"^/static/icons/\w+\.svg$"))
+    expect(rows.nth(2)).to_contain_text("games")
+    expect(page.locator("#ribbon-reset")).to_be_hidden()  # nothing chosen yet: nothing to reset
+
+    # Put NES on, take Genesis off, and move NES above Super Nintendo.
+    rows.nth(2).get_by_role("checkbox").check()
+    sheet.locator('.ribbon-row[data-system="Genesis"]').get_by_role("checkbox").uncheck()
+    sheet.locator('.ribbon-row[data-system="NES"]').get_by_role("button", name="Move NES up").click()
+    assert [r.get_attribute("data-system") for r in rows.all()] == ["NES", "SNES", "Genesis"]
+    expect(sheet.locator('.ribbon-row[data-system="NES"]').get_by_role("button", name="Move NES up")).to_be_disabled()
+    expect(sheet.locator('.ribbon-row[data-system="Genesis"]').get_by_role("button")).to_have_count(0)  # off: no moves
+
+    # Cancel discards.
+    sheet.get_by_role("button", name="Cancel").click()
+    expect(sheet).to_be_hidden()
+    assert ribbon_keys(page)[3:] == ["system:Genesis", "system:SNES", "others"]
+
+    page.get_by_role("button", name="Edit ribbon").first.click()
+    expect(sheet).to_be_visible()  # it reads the ribbon again each time it opens
+    assert [r.get_attribute("data-system") for r in rows.all()] == ["Genesis", "SNES", "NES"]  # nothing was kept
+    rows.nth(2).get_by_role("checkbox").check()
+    sheet.locator('.ribbon-row[data-system="Genesis"]').get_by_role("checkbox").uncheck()
+    sheet.locator('.ribbon-row[data-system="NES"]').get_by_role("button", name="Move NES up").click()
+    with page.expect_response(lambda r: r.url.endswith("/api/ribbon") and r.request.method == "PUT" and r.ok):
+        sheet.get_by_role("button", name="Save").click()
+    expect(sheet).to_be_hidden()
+    expect(chip(page, "system:NES")).to_be_visible()
+    assert ribbon_keys(page) == ["all", "favorites", "recent", "system:NES", "system:SNES", "others"]
+    shown_eventually(page, {"NES", "Super Nintendo"})  # the home grid follows the ribbon, with no reload
+    assert page.evaluate("window.__stillHere") is True  # the page did not reload
+    no_console_problems(page)
+
+    # The Others page lists the system that came off, and has the control too.
+    chip(page, "others").click()
+    expect(page.locator(".system-card")).to_have_count(1)
+    expect(page.locator(".system-card")).to_contain_text("id Genesis")
+    expect(page.locator("#others").get_by_role("button", name="Edit ribbon")).to_be_visible()
+
+    # Reset asks first; Cancel keeps the choice, OK returns the configured ribbon.
+    page.locator("#others").get_by_role("button", name="Edit ribbon").click()
+    expect(page.locator("#ribbon-reset")).to_be_visible()
+    page.locator("#ribbon-reset").click()
+    expect(page.locator("#confirm-sheet")).to_be_visible()
+    page.locator("#confirm-no").click()
+    expect(page.locator("#confirm-sheet")).to_be_hidden()
+    expect(sheet).to_be_visible()
+    assert ribbon_keys(page) == ["all", "favorites", "recent", "system:NES", "system:SNES", "others"]  # kept
+    page.locator("#ribbon-reset").click()
+    with page.expect_response(lambda r: r.url.endswith("/api/ribbon") and r.request.method == "DELETE" and r.ok):
+        page.locator("#confirm-yes").click()
+    expect(sheet).to_be_hidden()
+    expect(chip(page, "system:Genesis")).to_be_visible()
+    assert ribbon_keys(page) == ["all", "favorites", "recent", "system:Genesis", "system:SNES", "others"]
+    expect(page.locator(".system-card")).to_have_count(
+        1
+    )  # still on the Others page, now listing the one off the ribbon
+    expect(page.locator(".system-card")).to_contain_text("id NES")
+    chip(page, "others").click()
+    shown_eventually(page, {"Genesis", "Super Nintendo"})
+    assert page.evaluate("window.__stillHere") is True
+    no_console_problems(page)
+
+
+def test_a_second_browser_reloads_its_ribbon_when_one_saves(ribbon_server: str, open_page: OpenPage) -> None:
+    first = open_page(ribbon_server, 1280, 900)
+    second = open_page(ribbon_server, 1280, 900)
+    for page in (first, second):
+        expect(chip(page, "system:Genesis")).to_be_visible()
+        page.wait_for_load_state("networkidle")
+    first.get_by_role("button", name="Edit ribbon").first.click()
+    first.locator('#ribbon-sheet .ribbon-row[data-system="Genesis"]').get_by_role("checkbox").uncheck()
+    first.get_by_role("button", name="Save").click()
+    expect(chip(first, "system:Genesis")).to_have_count(0)
+    expect(chip(second, "system:Genesis")).to_have_count(0)  # told by the event, with no reload of its own
+    assert ribbon_keys(second) == ["all", "favorites", "recent", "system:SNES", "others"]
+
+
+def test_the_ribbon_editor_works_with_a_d_pad(ribbon_server: str, open_page: OpenPage) -> None:
+    page = open_page(ribbon_server + "/?tv=1", 1920, 1080)
+    expect(chip(page, "others")).to_be_visible()
+    page.get_by_role("button", name="Edit ribbon").first.focus()
+    page.keyboard.press("Enter")
+    sheet = page.locator("#ribbon-sheet")
+    expect(sheet).to_be_visible()
+    row = lambda system: sheet.locator(f'.ribbon-row[data-system="{system}"]')  # noqa: E731
+    expect(row("Genesis").get_by_role("checkbox")).to_be_focused()
+    page.keyboard.press("ArrowDown")  # the next row's checkbox
+    expect(row("SNES").get_by_role("checkbox")).to_be_focused()
+    page.keyboard.press("ArrowRight")  # then its move buttons
+    up = row("SNES").get_by_role("button", name="Move Super Nintendo up")
+    expect(up).to_be_focused()
+    page.keyboard.press("Enter")
+    assert [r.get_attribute("data-system") for r in sheet.locator(".ribbon-row").all()] == ["SNES", "Genesis", "NES"]
+    expect(row("SNES").get_by_role("button", name="Move Super Nintendo down")).to_be_focused()  # up ended: down is next
+    row("NES").get_by_role("checkbox").focus()  # the off row; the arrows' choice of a neighbour is spatial
+    page.keyboard.press("Enter")  # OK toggles a checkbox, which a bare Enter does not do by itself
+    expect(row("NES").get_by_role("checkbox")).to_be_checked()
+    expect(row("NES").get_by_role("checkbox")).to_be_focused()  # focus stays with the row it moved
+    page.keyboard.press("Backspace")  # Back closes the editor without saving
+    expect(sheet).to_be_hidden()
+    assert ribbon_keys(page)[3:] == ["system:Genesis", "system:SNES", "others"]
+    no_console_problems(page)
+
+
+def test_the_ribbon_editor_fits_a_phone_and_shows_errors(ribbon_server: str, open_page: OpenPage) -> None:
+    page = open_page(ribbon_server, 390, 780)
+    expect(chip(page, "others")).to_be_visible()
+    page.get_by_role("button", name="Edit ribbon").first.click()
+    sheet = page.locator("#ribbon-sheet")
+    expect(sheet).to_be_visible()
+    assert page.evaluate(
+        "(() => { const d = document.getElementById('ribbon-sheet'); return d.scrollWidth <= d.clientWidth; })()"
+    )
+    for row in sheet.locator(".ribbon-row").all():
+        box = row.bounding_box()
+        assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= 390
+    # A refusal from the server shows in the view and keeps it open.
+    page.route(
+        "**/api/ribbon",
+        lambda route: route.fulfill(
+            status=400,
+            content_type="application/json",
+            body=json.dumps({"code": "unknown_system", "message": "'Saturn' isn't a system Cartridge has games for."}),
+        ),
+    )
+    sheet.get_by_role("button", name="Save").click()
+    expect(page.locator("#ribbon-error")).to_contain_text("isn't a system Cartridge has games for")
+    expect(sheet).to_be_visible()
+    expect(sheet.get_by_role("button", name="Save")).to_be_enabled()
+    no_console_problems(
+        page, allowed=("Failed to load resource: the server responded with a status of 400 (Bad Request)",)
+    )

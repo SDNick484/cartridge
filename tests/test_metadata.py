@@ -245,7 +245,7 @@ def test_a_database_from_before_metadata_gains_it_empty(tmp_path: Path) -> None:
     )
     old.close()
     d = Database.open(path)
-    assert d._conn.execute("PRAGMA user_version").fetchone()[0] == 5 == len(_MIGRATIONS)
+    assert d._conn.execute("PRAGMA user_version").fetchone()[0] == len(_MIGRATIONS)  # every later migration ran too
     meta = d.game_meta("g1")
     assert meta is not None and (meta.year, meta.players, meta.developer, meta.genres) == (None, None, None, [])
     assert d.about("g1") is None

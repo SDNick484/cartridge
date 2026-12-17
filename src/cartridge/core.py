@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Coroutine
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +25,7 @@ from cartridge.db import Database, GameFilter
 from cartridge.events import EventHub
 from cartridge.icons import IconStore
 from cartridge.launch import LaunchService
+from cartridge.ratelimit import TokenBucket
 from cartridge.registry import DeviceRegistry, TargetFactory
 from cartridge.targets.base import TargetEvent
 from cartridge.targets.zaparoo import ZaparooTarget
@@ -34,6 +35,8 @@ log = logging.getLogger(__name__)
 
 STOP_TIMEOUT = 5.0
 PREFETCH_PAGE = 500
+SETTINGS_BURST = 10  # settings written from the browser share one bucket (spec 9.6)
+SETTINGS_PER_SECOND = 1 / 5
 
 
 @dataclass
@@ -48,6 +51,8 @@ class Core:
     icons: IconStore
     http: httpx.AsyncClient | None = None
     background: Background | None = None
+    # One bucket for every route that writes a setting (the ribbon, and any setting after it): spec 9.6.
+    settings_writes: TokenBucket = field(default_factory=lambda: TokenBucket(SETTINGS_BURST, SETTINGS_PER_SECOND))
 
 
 def database_path(settings: Settings) -> Path:

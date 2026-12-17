@@ -8,6 +8,7 @@ strings supplied by callers, so tests need no clock.
 from __future__ import annotations
 
 import hashlib
+import json
 import random
 import sqlite3
 import time
@@ -150,6 +151,10 @@ _MIGRATIONS = [
         image_types TEXT NOT NULL,
         fetched_at TEXT NOT NULL
     );
+    """,
+    # version 6: what a person chose in the browser (spec 6.3, 10): one row per setting, its value as JSON.
+    """
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, changed_at TEXT NOT NULL);
     """,
 ]
 
@@ -1121,6 +1126,34 @@ class Database:
             (game_id, source, file, content_type, status, fetched_at, retry_after),
         )
         return cur.rowcount > 0
+
+    # -- settings chosen in the browser (spec 6.3) ---------------------------------------------
+
+    def get_setting(self, key: str) -> object | None:
+        """The stored value of one setting, decoded from its JSON; None when it was never stored or won't decode."""
+        row = self._conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            return None
+        try:
+            value: object = json.loads(row["value"])
+        except ValueError:
+            return None
+        return value
+
+    def has_setting(self, key: str) -> bool:
+        return self._conn.execute("SELECT 1 FROM settings WHERE key = ?", (key,)).fetchone() is not None
+
+    def set_setting(self, key: str, value: object, changed_at: str) -> None:
+        """Store or replace one setting; ``value`` must be JSON-serializable."""
+        self._conn.execute(
+            "INSERT INTO settings(key, value, changed_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, changed_at = excluded.changed_at",
+            (key, json.dumps(value, separators=(",", ":")), changed_at),
+        )
+
+    def delete_setting(self, key: str) -> bool:
+        """Remove one setting; False when it wasn't stored."""
+        return self._conn.execute("DELETE FROM settings WHERE key = ?", (key,)).rowcount > 0
 
     # -- uploaded covers (spec 8.4) ------------------------------------------------------------
 

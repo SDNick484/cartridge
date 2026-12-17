@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import signal
@@ -24,6 +25,7 @@ from starlette.types import ASGIApp
 
 from cartridge import __version__
 from cartridge.access import AccessVerifier, policy_from_settings
+from cartridge.catalog import RIBBON_KEY
 from cartridge.config import LOG_LEVELS, Devices, Settings, load_devices, load_settings
 from cartridge.core import Background, build_core, close_core, database_path
 from cartridge.errors import ConfigError
@@ -231,17 +233,48 @@ async def _check(env: Mapping[str, str]) -> int:
     return 0 if ok else 1
 
 
+def _stored_ribbon(settings: Settings) -> tuple[str, ...] | None:
+    """The ribbon chosen in the browser, read without creating or migrating anything; None when there is none
+    (or no database yet, or one from before the settings table)."""
+    path = database_path(settings)
+    if not path.exists():
+        return None
+    try:
+        mode = "mode=ro" if path.with_name(path.name + "-wal").exists() else "mode=ro&immutable=1"
+        conn = sqlite3.connect(f"{path.as_uri()}?{mode}", uri=True)
+        try:
+            row = conn.execute("SELECT value FROM settings WHERE key = ?", (RIBBON_KEY,)).fetchone()
+        finally:
+            conn.close()
+        stored = None if row is None else json.loads(row[0])
+    except (sqlite3.Error, OSError, ValueError):
+        return None
+    if isinstance(stored, list) and all(isinstance(i, str) for i in stored):
+        return tuple(i.lower() for i in stored)
+    return None
+
+
 def _check_ribbon(settings: Settings, reported: set[str]) -> None:
-    """The ids the devices report, and a line naming any RIBBON_SYSTEMS id none of them does (not a failure)."""
+    """Which ribbon is in effect, the ids the devices report, and a line naming any ribbon id none of them does
+    (not a failure)."""
+    stored = _stored_ribbon(settings)
+    if stored is not None:
+        shown = ", ".join(stored) if stored else "every system"
+        print(f"ribbon: chosen in the browser ({shown}); the setting in the config file is only the default")
+        ribbon, source = stored, "The ribbon chosen in the browser"
+    else:
+        shown = ", ".join(settings.ribbon_systems) if settings.ribbon_systems else "every system"
+        print(f"ribbon: the default from the config file ({shown}); none is chosen in the browser")
+        ribbon, source = settings.ribbon_systems, "RIBBON_SYSTEMS"
     if not reported:
         return
     ids = ", ".join(sorted(reported, key=str.lower))
     print(f"systems: {ids}")
     known = {r.lower() for r in reported}
-    missing = [r for r in settings.ribbon_systems if r not in known]
+    missing = [r for r in ribbon if r not in known]
     if missing:
         noun = "a system" if len(missing) == 1 else "systems"
-        print(f"RIBBON_SYSTEMS names {noun} no device reports: {', '.join(missing)}. The ids that exist are: {ids}.")
+        print(f"{source} names {noun} no device reports: {', '.join(missing)}. The ids that exist are: {ids}.")
 
 
 async def _sync(env: Mapping[str, str], only: str | None) -> int:

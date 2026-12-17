@@ -350,6 +350,8 @@ def read_routes(core: Core, mode: Mode, *, ping_seconds: float = PING_SECONDS) -
                 return None
         if kind in ("sync.started", "sync.finished"):
             return sse_frame(kind, sync_event_dto(event))
+        if kind == "ribbon":  # the ribbon changed: nothing to carry, the browser reads it again
+            return sse_frame(kind, {})
         log.debug("Dropped an unknown hub event type: %r", kind)
         return None
 

@@ -259,6 +259,23 @@ async def test_no_response_leaks_a_path_or_host(core: Core, sim: Simulation) -> 
         assert down.status_code == 200 and ("DELETE", "/api/games/{id}/art") in LAN_WRITE_ROUTES
         missing = record("lan no cover", await lan.request("DELETE", cover_url, content=b"{}", headers=W))
         assert missing.status_code == 404
+        # the ribbon chosen in the browser: the writes' answers, a refusal, and both apps' answers while it is stored
+        assert ("PUT", "/api/ribbon") in LAN_WRITE_ROUTES and ("DELETE", "/api/ribbon") in LAN_WRITE_ROUTES
+        stored = record("lan ribbon", await lan.put("/api/ribbon", content=b'{"systems": ["snes", "NES"]}', headers=W))
+        assert stored.status_code == 200
+        for label, client in (("lan", lan), ("remote", remote)):
+            for path in ("/api/config", "/api/systems", "/api/games?pinned=1&limit=500"):
+                got = record(f"{label} stored ribbon {path}", await client.get(path))
+                if path == "/api/config":  # the flag is all a stored ribbon adds: no setting value, no ids
+                    assert set(got.json()) == {"mode", "version", "devices_configured", "synced", "ribbon_stored"}
+        refused_ribbon = record(
+            "lan ribbon refused", await lan.put("/api/ribbon", content=b'{"systems": ["x"]}', headers=W)
+        )
+        assert refused_ribbon.status_code == 400
+        reset = record("lan ribbon reset", await lan.request("DELETE", "/api/ribbon", content=b"{}", headers=W))
+        assert reset.status_code == 200
+        none = record("lan ribbon none", await lan.request("DELETE", "/api/ribbon", content=b"{}", headers=W))
+        assert none.status_code == 404
         menu = record("lan menu", await lan.post("/api/devices/family-room/menu", content=b"{}", headers=W))
         assert menu.status_code == 200
         await wait_for(lambda: core.registry.status("family-room").now_playing is None)
