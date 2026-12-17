@@ -13,6 +13,9 @@ Notes on behaviour worth knowing:
 - Systems in ``EXCLUDED_SYSTEMS`` (MiSTer scripts) are neither listed by ``catalog`` nor launched by ``launch``,
   unless the device config lists them in ``include_systems``.
 - Zaparoo errors during ``catalog``/``history``/``systems`` propagate: a half-read catalog must fail the sync.
+- A row's ``tags`` become a ``GameMeta`` (``parse_tags``): year, players, developer, top-level genres and arcade
+  boards. Unknown tag types, odd values and rows without tags give empty fields, never an error (Batocera may send
+  none at all).
 - The platform changes only wording (the setup hint, "core" or "emulator") and, through config, the default
   ``strip_prefixes`` (Batocera's ROM root). Every call is the same on both platforms (spec 11).
 """
@@ -23,6 +26,7 @@ import asyncio
 import base64
 import binascii
 import logging
+import re
 from collections.abc import AsyncIterator, Callable
 from pathlib import PurePosixPath
 from typing import Any, Literal
@@ -45,6 +49,7 @@ from .base import (
     DeviceState,
     DeviceStatus,
     EventKind,
+    GameMeta,
     Gone,
     HistoryEntry,
     Image,
@@ -52,6 +57,7 @@ from .base import (
     LaunchFailed,
     LaunchTarget,
     LaunchTimeout,
+    MediaAbout,
     NowPlaying,
     Offline,
     StaleRef,
@@ -77,6 +83,12 @@ STOP_POLL = 0.5
 # Systems Zaparoo indexes that aren't games (MiSTer shell scripts); lower case, compared without regard to case.
 # A device re-admits one with `include_systems` (spec 7.1, 9).
 EXCLUDED_SYSTEMS = frozenset({"script"})
+COVER_TYPES = ["boxart", "cover"]
+# Tag text kept from a row: short, no control characters, no path separators, so none can carry a path (spec 9.1).
+_TAG_TEXT = re.compile(r"[^\x00-\x1f\x7f/\\]{1,64}")
+_YEAR = re.compile(r"([12][0-9]{3})(?![0-9])")
+YEARS = range(1940, 2101)
+MAX_PLAYERS = 99
 
 
 class ZaparooTarget:
@@ -261,6 +273,7 @@ class ZaparooTarget:
                         ref=TargetRef(str(row["mediaId"]), rel),
                         # ASSUMPTION Z-HASCOVER: `hasCover` says whether `media.image` has art for the row
                         has_cover=row["hasCover"] if isinstance(row.get("hasCover"), bool) else None,
+                        meta=parse_tags(row.get("tags")),
                     )
                 cursor = (result.get("pagination") or {}).get("nextCursor")
                 if not cursor:
@@ -306,6 +319,32 @@ class ZaparooTarget:
         return found
 
     async def artwork(self, ref: TargetRef, max_size: int) -> Image | None:
+        return await self._image(ref, COVER_TYPES, max_size)
+
+    async def image(self, ref: TargetRef, kind: str, max_size: int) -> Image | None:
+        # ASSUMPTION Z-IMAGE-TYPES: media.image answers with the one type asked for, or with nothing
+        return await self._image(ref, [kind], max_size)
+
+    async def about(self, ref: TargetRef) -> MediaAbout | None:
+        """The description and picture kinds ``media.meta`` gives for a game; None when the ref is stale."""
+        try:
+            media_id = int(ref.token)
+        except ValueError:
+            return None
+        result = await self._read("media.meta", {"mediaId": media_id}, error_is_none=True)
+        media = result.get("media") if isinstance(result, dict) else None
+        if not isinstance(media, dict) or ref.rel_path not in self._current_rel_paths(media):
+            return None  # Core doesn't know the id, or it names another file since a reindex
+        found = media.get("title")
+        title: dict[str, Any] = found if isinstance(found, dict) else {}
+        # ASSUMPTION Z-META-ABOUT: the text is title.properties["property:description"], and the picture kinds are
+        # `availableImageTypes` (on the media, or on its title)
+        description = _property(title.get("properties"), "property:description")
+        kinds = media.get("availableImageTypes", title.get("availableImageTypes"))
+        types = tuple(k.strip().lower() for k in kinds if isinstance(k, str)) if isinstance(kinds, list) else ()
+        return MediaAbout(description, types)
+
+    async def _image(self, ref: TargetRef, kinds: list[str], max_size: int) -> Image | None:
         try:
             media_id = int(ref.token)
         except ValueError:
@@ -313,7 +352,7 @@ class ZaparooTarget:
         # A device that couldn't answer raises TargetError: it can't say there's no art.
         result = await self._read(
             "media.image",
-            {"mediaId": media_id, "imageTypes": ["boxart", "cover"], "maxSize": max_size, "delivery": "inline"},
+            {"mediaId": media_id, "imageTypes": kinds, "maxSize": max_size, "delivery": "inline"},
             error_is_none=True,
         )
         # ASSUMPTION Z-IMAGE: no art comes back as an error or as empty data
@@ -468,6 +507,84 @@ class ZaparooTarget:
             raise self._offline() from None
         except ZaparooError:
             raise LaunchFailed(f"{label} couldn't return to its menu; the server log has details.") from None
+
+
+def _tag_text(value: object) -> str | None:
+    """A tag's value or label as kept: stripped, short, and with no character that could make it a path."""
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split())
+    return text if _TAG_TEXT.fullmatch(text) else None
+
+
+def _humanize(value: str) -> str:
+    """A label for a tag value that came without one: `beat-em-up` reads `Beat em up`."""
+    text = " ".join(value.replace("-", " ").replace("_", " ").split())
+    return text[:1].upper() + text[1:]
+
+
+def parse_tags(tags: object) -> GameMeta:
+    """What a media.search row's ``tags`` say (spec 7.1): ``[{"type", "tag", "label"?}, ...]``.
+
+    - ``year``: the first four-digit year from 1940 to 2100 (``1991``, ``1991-05``).
+    - ``players``: the largest numeric ``players`` tag; words such as ``simultaneous`` are ignored.
+    - ``developer``: the first one, by its label when it has one.
+    - ``genre``: top-level only, so ``shmup:v`` counts as ``shmup``; labelled by a top-level tag's own label.
+    - ``arcadeboard``: the value as sent, labelled by its label when it has one.
+
+    Anything else (unknown types, a missing or malformed list, values with a path separator) is ignored.
+    """
+    # ASSUMPTION Z-TAGS: rows carry `tags` as {"type", "tag", "label"?}, with the year, players, genre, developer and
+    # arcadeboard values in the shapes above
+    year: int | None = None
+    players: int | None = None
+    developer: str | None = None
+    genres: dict[str, str] = {}
+    boards: dict[str, str] = {}
+    for tag in tags if isinstance(tags, list) else []:
+        if not isinstance(tag, dict):
+            continue
+        kind, value, label = tag.get("type"), _tag_text(tag.get("tag")), _tag_text(tag.get("label"))
+        if not isinstance(kind, str) or value is None:
+            continue
+        if kind == "year" and year is None:
+            found = _YEAR.match(value)
+            if found and int(found.group(1)) in YEARS:
+                year = int(found.group(1))
+        elif kind == "players" and value.isascii() and value.isdigit():
+            count = int(value)
+            if 1 <= count <= MAX_PLAYERS:
+                players = max(players or 0, count)
+        elif kind == "developer" and developer is None:
+            developer = label or value
+        elif kind == "genre":
+            top, sep, _ = value.partition(":")
+            key = top.strip().lower()
+            if not key:
+                continue
+            if not sep and label:
+                genres[key] = label  # the top-level tag's own label wins over a made-up one
+            else:
+                genres.setdefault(key, _humanize(key))
+        elif kind == "arcadeboard":
+            board = value.lower()
+            if label or board not in boards:
+                boards[board] = label or value
+    return GameMeta(year, players, developer, tuple(genres.items()), tuple(boards.items()))
+
+
+def _property(properties: object, key: str) -> str | None:
+    """One text property of a media.meta title: a dict keyed by name, or a list of {key|type, value|text}."""
+    found: object = None
+    if isinstance(properties, dict):
+        found = properties.get(key)
+    elif isinstance(properties, list):
+        found = next(
+            (p for p in properties if isinstance(p, dict) and key in (p.get("key"), p.get("type"), p.get("name"))), None
+        )
+    if isinstance(found, dict):
+        found = next((found[k] for k in ("value", "text", "description") if isinstance(found.get(k), str)), None)
+    return found if isinstance(found, str) and found.strip() else None
 
 
 def _row_system(row: dict[str, Any]) -> str | None:

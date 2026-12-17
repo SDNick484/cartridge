@@ -10,6 +10,7 @@ from typing import Literal, TypedDict
 from cartridge import __version__
 from cartridge.catalog import (
     Availability,
+    GameAbout,
     GameItem,
     GamePlay,
     PlayDevice,
@@ -20,6 +21,7 @@ from cartridge.catalog import (
     SystemItem,
 )
 from cartridge.core import Core
+from cartridge.db import Facets, FacetValue
 from cartridge.icons import IconStore
 
 Mode = Literal["lan", "remote"]
@@ -148,6 +150,40 @@ class GameDetailDTO(GameDTO):
     """The answer for one game (`/api/games/{id}`): the tile, plus what the list leaves out."""
 
     play: PlayDTO
+
+
+class FacetValueDTO(TypedDict):
+    value: str  # what the list takes back (genre=, players=, decade=, board=)
+    label: str  # plain text from a tag, never a path
+    count: int  # tiles
+
+
+class FacetsDTO(TypedDict):
+    """`/api/facets`: the metadata a list could narrow to, each with its tile count under every other filter."""
+
+    genres: list[FacetValueDTO]
+    players: list[FacetValueDTO]  # "N+ players"
+    decades: list[FacetValueDTO]
+    boards: list[FacetValueDTO]  # arcade boards
+
+
+class ShotDTO(TypedDict):
+    kind: str  # screenshot | titleshot
+    url: str  # /art/<id>/<kind>
+
+
+class AboutDTO(TypedDict):
+    """`/api/games/{id}/about`: the sheet's About section for one version (spec 10)."""
+
+    id: str
+    year: int | None
+    players: int | None
+    developer: str | None
+    genres: list[str]
+    boards: list[str]
+    description: str | None  # plain text, at most 1200 characters; set as text, never as HTML
+    images: list[ShotDTO]  # empty unless a device that has the game is online
+    online: bool  # a device that has the game is online
 
 
 class GamePageDTO(TypedDict):
@@ -337,6 +373,33 @@ def play_dto(p: GamePlay) -> PlayDTO:
 
 def game_detail_dto(item: GameItem, play: GamePlay) -> GameDetailDTO:
     return GameDetailDTO(**game_dto(item), play=play_dto(play))
+
+
+def _facet_values(values: list[FacetValue]) -> list[FacetValueDTO]:
+    return [FacetValueDTO(value=v.value, label=v.label, count=v.count) for v in values]
+
+
+def facets_dto(f: Facets) -> FacetsDTO:
+    return FacetsDTO(
+        genres=_facet_values(f.genres),
+        players=_facet_values(f.players),
+        decades=_facet_values(f.decades),
+        boards=_facet_values(f.boards),
+    )
+
+
+def about_dto(a: GameAbout) -> AboutDTO:
+    return AboutDTO(
+        id=a.game_id,
+        year=a.year,
+        players=a.players,
+        developer=a.developer,
+        genres=list(a.genres),
+        boards=list(a.boards),
+        description=a.description,
+        images=[ShotDTO(kind=k, url=f"/art/{a.game_id}/{k}") for k in a.images],
+        online=a.online,
+    )
 
 
 def recent_dto(r: RecentItem) -> RecentDTO:

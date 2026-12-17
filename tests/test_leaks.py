@@ -158,6 +158,12 @@ async def test_no_response_leaks_a_path_or_host(core: Core, sim: Simulation) -> 
         await family(sim).fake.play(metroid["mediaId"])
         await wait_for(lambda: core.registry.status("family-room").now_playing is not None)
 
+        # a description that names the file's own path (spec 9.1): the About answer must drop it
+        for dev in sim.devices:
+            for m in dev.fake.media:
+                if m.get("description"):
+                    m["description"] += f" Stored at {m['path']} on this device."
+
         # a custom system icon: its route, with a version, is in /api/systems below
         (core.settings.data_dir / "icons").mkdir(exist_ok=True)
         (core.settings.data_dir / "icons" / "SNES.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(16))
@@ -181,6 +187,11 @@ async def test_no_response_leaks_a_path_or_host(core: Core, sim: Simulation) -> 
             record(f"{label} games not played", await client.get("/api/games?played=no&favorites=1"))
             record(f"{label} games played bad", await client.get("/api/games?played=maybe"))
             record(f"{label} random played", await client.get("/api/games/random?played=no"))
+            record(f"{label} games metadata", await client.get("/api/games?genre=platform&players=1&decade=1990"))
+            record(f"{label} random metadata", await client.get("/api/games/random?genre=shmup&board=cps1"))
+            record(f"{label} facets", await client.get("/api/facets?system=SNES"))
+            record(f"{label} facets all", await client.get("/api/facets?show_unavailable=1&device=office"))
+            record(f"{label} facets bad", await client.get("/api/facets?decade=5"))
             record(f"{label} random", await client.get("/api/games/random"))
             record(f"{label} random office", await client.get("/api/games/random?device=office"))
             record(f"{label} random none", await client.get("/api/games/random?q=zzzzzz"))
@@ -189,6 +200,11 @@ async def test_no_response_leaks_a_path_or_host(core: Core, sim: Simulation) -> 
             assert listing
             for game in listing:
                 record(f"{label} game", await client.get(f"/api/games/{game['id']}"))
+                for version in game["variants"]:
+                    about = record(f"{label} about", await client.get(f"/api/games/{version['id']}/about"))
+                    for image in about.json()["images"]:
+                        record(f"{label} shot", await client.get(image["url"]))
+                    record(f"{label} no shot", await client.get(f"/art/{version['id']}/titleshot"))
             record(f"{label} unknown game", await client.get("/api/games/not-a-game"))
             record(f"{label} unknown device", await client.get("/api/games?device=nope"))
             record(f"{label} 404", await client.get("/nope"))
@@ -287,6 +303,12 @@ async def test_no_response_leaks_a_path_or_host(core: Core, sim: Simulation) -> 
     plays = [body["play"] for lbl, body in bodies if lbl.endswith(" game 200") and "play" in body]
     assert any(p["sessions"] > 0 and p["recent"] for p in plays)  # the walk covered real play history, on both apps
     assert {lbl.split()[0] for lbl, body in bodies if lbl.endswith(" game 200") and "play" in body} == {"lan", "remote"}
+    abouts = [body for lbl, body in bodies if lbl.endswith(" about 200")]
+    assert {lbl.split()[0] for lbl, _ in bodies if lbl.endswith(" about 200")} == {"lan", "remote"}
+    described = [a["description"] for a in abouts if a["description"]]
+    assert described and all("Stored at on this device." in d for d in described)  # the planted path is gone
+    assert any(a["images"] for a in abouts) and any(a["genres"] for a in abouts)
+    assert any(body.get("boards") == [] and body.get("genres") for lbl, body in bodies if "facets" in lbl)
     assert leaks(bodies, needles) == []
     data_dir = str(core.settings.data_dir)
     assert leaks(bodies, [data_dir, str(core.art.uploads_dir), "uploads/", f"{METROID}.png"]) == []

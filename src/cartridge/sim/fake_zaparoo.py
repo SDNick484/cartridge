@@ -29,6 +29,7 @@ log = logging.getLogger(__name__)
 FIXTURE_MEDIA_ROOT = "/media/fat/games"
 MAX_HISTORY = 100
 MAX_META_BATCH = 100
+SHOT_SIZES = {"screenshot": (8, 6), "titleshot": (6, 8)}  # (width, height): each kind its own bytes, unlike a cover
 
 
 def load_fixture(name: str) -> dict[str, Any]:
@@ -376,11 +377,16 @@ class FakeZaparoo:
 
     @staticmethod
     def _meta_of(m: dict[str, Any]) -> dict[str, Any]:
+        title: dict[str, Any] = {"name": m["name"], "system": m["system"]}
+        # ASSUMPTION Z-META-ABOUT: the description is a title property, and the picture kinds are listed
+        if m.get("description"):
+            title["properties"] = {"property:description": m["description"]}
         meta = {
             "path": m["path"],
             "zapScript": m["zapScript"],
             "isMissing": bool(m.get("isMissing")),
-            "title": {"name": m["name"], "system": m["system"]},
+            "title": title,
+            "availableImageTypes": (["boxart"] if m.get("image") else []) + list(m.get("shots") or []),
         }
         if "relativePath" in m:  # arcade subsystem rows have none, here as on a real device
             meta["relativePath"] = m["relativePath"]
@@ -407,7 +413,11 @@ class FakeZaparoo:
         m = self.by_id(p.get("mediaId", -1))
         if m is None:
             raise RpcError("media not found")
-        if not m.get("image"):  # ASSUMPTION Z-IMAGE: an error when there is no art
+        kinds = p.get("imageTypes") or ["boxart", "cover"]
+        shot = next((k for k in kinds if k in (m.get("shots") or [])), None)
+        if shot is not None:  # ASSUMPTION Z-IMAGE-TYPES: the kind asked for, never a cover in its place
+            return {"data": base64.b64encode(tiny_png(*SHOT_SIZES[shot])).decode(), "contentType": "image/png"}
+        if not m.get("image") or not {"boxart", "cover"} & set(kinds):  # ASSUMPTION Z-IMAGE: an error when no art
             raise RpcError("no image found")
         return {"data": base64.b64encode(tiny_png()).decode(), "contentType": "image/png"}
 

@@ -50,7 +50,33 @@
         {
           "tag": "sfc",
           "type": "extension"
+        },
+        {
+          "tag": "action:platformer",
+          "type": "genre"
+        },
+        {
+          "tag": "adventure",
+          "type": "genre"
+        },
+        {
+          "tag": "1",
+          "type": "players"
+        },
+        {
+          "tag": "1994",
+          "type": "year"
+        },
+        {
+          "tag": "nintendo",
+          "type": "developer",
+          "label": "Nintendo"
         }
+      ],
+      "description": "Samus Aran returns to planet Zebes to recover the last Metroid. Explore a huge, interconnected world and find the upgrades that open the way forward.",
+      "shots": [
+        "screenshot",
+        "titleshot"
       ]
     },
     {
@@ -69,6 +95,27 @@
         {
           "tag": "sfc",
           "type": "extension"
+        },
+        {
+          "tag": "platform",
+          "type": "genre"
+        },
+        {
+          "tag": "2",
+          "type": "players"
+        },
+        {
+          "tag": "alternating",
+          "type": "players"
+        },
+        {
+          "tag": "1994",
+          "type": "year"
+        },
+        {
+          "tag": "rare",
+          "type": "developer",
+          "label": "Rare"
         }
       ]
     },
@@ -88,6 +135,31 @@
         {
           "tag": "md",
           "type": "extension"
+        },
+        {
+          "tag": "shmup:h",
+          "type": "genre"
+        },
+        {
+          "tag": "action",
+          "type": "genre"
+        },
+        {
+          "tag": "2",
+          "type": "players"
+        },
+        {
+          "tag": "simultaneous",
+          "type": "players"
+        },
+        {
+          "tag": "1993",
+          "type": "year"
+        },
+        {
+          "tag": "treasure",
+          "type": "developer",
+          "label": "Treasure"
         }
       ]
     },
@@ -107,6 +179,23 @@
         {
           "tag": "md",
           "type": "extension"
+        },
+        {
+          "tag": "platform",
+          "type": "genre"
+        },
+        {
+          "tag": "1",
+          "type": "players"
+        },
+        {
+          "tag": "1991",
+          "type": "year"
+        },
+        {
+          "tag": "sega",
+          "type": "developer",
+          "label": "Sega"
         }
       ]
     },
@@ -126,6 +215,18 @@
         {
           "tag": "sfc",
           "type": "extension"
+        },
+        {
+          "tag": "puzzle",
+          "type": "genre"
+        },
+        {
+          "tag": "2",
+          "type": "players"
+        },
+        {
+          "tag": "1995",
+          "type": "year"
         }
       ]
     },
@@ -145,6 +246,27 @@
         {
           "tag": "nes",
           "type": "extension"
+        },
+        {
+          "tag": "shmup:h",
+          "type": "genre"
+        },
+        {
+          "tag": "action",
+          "type": "genre"
+        },
+        {
+          "tag": "2",
+          "type": "players"
+        },
+        {
+          "tag": "1988",
+          "type": "year"
+        },
+        {
+          "tag": "konami",
+          "type": "developer",
+          "label": "Konami"
         }
       ]
     }

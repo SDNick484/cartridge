@@ -17,7 +17,7 @@ from starlette.routing import BaseRoute, Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, ExceptionHandler, Message, Receive, Scope, Send
 
-from cartridge.catalog import PERIOD_DAYS
+from cartridge.catalog import PERIOD_DAYS, SHOT_KINDS
 from cartridge.core import Core
 from cartridge.db import GameFilter
 from cartridge.errors import ApiError
@@ -27,9 +27,11 @@ from cartridge.release import commit_file, read_commit
 from cartridge.web.dto import (
     GamePageDTO,
     Mode,
+    about_dto,
     config_dto,
     device_dto,
     devices_dto,
+    facets_dto,
     game_detail_dto,
     game_dto,
     played_dto,
@@ -164,6 +166,29 @@ def _played(request: Request) -> bool | None:
     raise _bad("played must be yes or no.")
 
 
+MAX_TAG_PARAM = 64
+
+
+def _tag_param(request: Request, name: str) -> str | None:
+    """A metadata value from /api/facets (genre, board): plain text, at most 64 characters, or None when left out."""
+    raw = request.query_params.get(name)
+    if raw is None or raw == "":
+        return None
+    if len(raw) > MAX_TAG_PARAM or not raw.isprintable():
+        raise _bad(f"{name} must be a value from /api/facets.")
+    return raw
+
+
+def _decade(request: Request) -> int | None:
+    raw = request.query_params.get("decade")
+    if raw is None:
+        return None
+    value = int(raw) if _UINT.fullmatch(raw) else -1
+    if not 1900 <= value <= 2100 or value % 10:
+        raise _bad("decade must be a year that ends in 0, such as 1990.")
+    return value
+
+
 def _game_filter(request: Request) -> tuple[GameFilter, str | None]:
     """The filter the game list and the random pick share, and the device they name (if any).
 
@@ -181,6 +206,10 @@ def _game_filter(request: Request) -> tuple[GameFilter, str | None]:
         played=_played(request),
         include_unavailable=_flag(request, "show_unavailable", False),
         pinned=_flag(request, "pinned", False),
+        genre=_tag_param(request, "genre"),
+        players=_int(request, "players", 0, 1, 99) or None,
+        decade=_decade(request),
+        board=_tag_param(request, "board"),
     ), device
 
 
@@ -235,6 +264,35 @@ def read_routes(core: Core, mode: Mode, *, ping_seconds: float = PING_SECONDS) -
         if item is None:
             raise ApiError(404, "no_match", "Nothing matches to pick from. Try another search or filter.")
         return JSONResponse(game_dto(item))
+
+    async def facets(request: Request) -> Response:
+        f, device = _game_filter(request)
+        try:
+            found = core.catalog.facets(f, device=device)
+        except KeyError:
+            raise ApiError(404, "unknown_device", "That device isn't configured.") from None
+        return JSONResponse(facets_dto(found))
+
+    async def about(request: Request) -> Response:
+        game_id = request.path_params["id"]
+        found = await core.catalog.about(game_id) if is_game_id(game_id) else None
+        if found is None:
+            raise ApiError(404, "unknown_game", "That game isn't in the catalog.")
+        return JSONResponse(about_dto(found))
+
+    async def shot(request: Request) -> Response:
+        game_id, kind = request.path_params["id"], request.path_params["kind"]
+        if kind not in SHOT_KINDS:
+            raise ApiError(404, "not_found", "There is nothing at that address.")
+        if not is_game_id(game_id) or core.db.game(game_id) is None:
+            raise ApiError(404, "unknown_game", "That game isn't in the catalog.")
+        result = await core.art.shot(game_id, kind)
+        if result is None:
+            raise ApiError(404, "no_image", "No device that is on right now has that picture of this game.")
+        headers = {"ETag": result.etag, "Cache-Control": ART_FOUND_CACHE}
+        if _etag_matches(request.headers.get("if-none-match"), result.etag):
+            return Response(status_code=304, headers=headers)
+        return Response(result.body, media_type=result.content_type, headers=headers)
 
     async def game(request: Request) -> Response:
         game_id = request.path_params["id"]
@@ -337,11 +395,14 @@ def read_routes(core: Core, mode: Mode, *, ping_seconds: float = PING_SECONDS) -
         Route("/api/games", games),
         Route("/api/games/random", random_game),
         Route("/api/games/{id}", game),
+        Route("/api/games/{id}/about", about),
+        Route("/api/facets", facets),
         Route("/api/recent", recent),
         Route("/api/stats", stats),
         Route("/api/continue", continue_playing),
         Route("/api/events", events),
         Route("/art/{id}", art),
+        Route("/art/{id}/{kind}", shot),
         Route("/icons/{id}", icon),
     ]
     if mode == "lan":

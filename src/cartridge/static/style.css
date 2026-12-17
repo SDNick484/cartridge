@@ -315,6 +315,50 @@ main {
   font-weight: 600;
 }
 
+/* The metadata chips (spec 10): a row per kind under the other controls, each row scrolling on its own like the
+   ribbon, so the toolbar wraps on a phone and the page never scrolls sideways. */
+.facets {
+  flex-basis: 100%;
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  margin-top: 4px;
+}
+
+.facet {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.facet-name {
+  flex: none;
+  width: 4.5em;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.facet-chips {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  padding: 3px 3px 6px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.facet-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.facet-count {
+  font-size: 0.8rem;
+  opacity: 0.85;
+}
+
 .others h2, .view-head h2 {
   margin: 0;
   font-size: 1.2rem;
@@ -733,6 +777,38 @@ button.stat-row {
   gap: 2px;
   margin: 0;
   font-size: 0.85rem;
+}
+
+/* -- About on the game sheet ------------------------------------------------------------------ */
+
+.about {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--surface-2);
+  border-radius: 10px;
+}
+
+.about h3 {
+  font-size: 1rem;
+  color: var(--accent);
+}
+
+.about-text {
+  white-space: pre-line; /* paragraphs as the device sent them; the text is set as text, never as HTML */
+}
+
+.shots {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+}
+
+.shots img {
+  width: 100%;
+  border-radius: 8px;
+  background: var(--bg);
+  image-rendering: pixelated; /* the games' own pixels, not a blur */
 }
 
 /* -- TV mode ------------------------------------------------------------------------------- */

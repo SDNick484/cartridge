@@ -221,3 +221,40 @@ Claim: a session still running has no `endedAt`, and a later `media.history` rea
 Expected: either the running session is absent until it ends, or it is listed without `endedAt`; after it ends the entry with that `startedAt` has `endedAt` and the final `playTime`. A different `startedAt` after the end would make the session count twice: record it here, and key sessions on something else.
 
 Not run yet.
+
+## `Z-TAGS`: tags on search rows
+
+Claim: a `media.search` row's `tags` is a list of `{"type", "tag", "label"?}`. A `year` tag starts with a four-digit year, a `players` tag is a number (or a word such as `simultaneous`, which Cartridge ignores), a `genre` tag's top level is what comes before `:` (`shmup:v` is a `shmup`), and `developer` and `arcadeboard` tags are short names, with a `label` when there is a nicer one. Cartridge keeps these at each sync and builds the genre, players, decade and board filters from them.
+
+Seen on the 2026-12-16 run, before this check was written: every row carried `tags`; the types counted over 7011 rows were `genre` 14819, `players` 14626, `input` 10139, `year` 6839, `developer` 6836, `region` 6800, `arcadeboard` 4369 and `publisher` 4328. The shapes `{"type": "players", "tag": "2"}`, `{"type": "players", "tag": "simultaneous"}`, `{"type": "genre", "tag": "shmup:v"}` and `{"type": "developer", "tag": "capcom", "label": "Capcom"}` were seen. Not seen: the form of a `year` value, or of an `arcadeboard` value.
+
+1. Send `{"jsonrpc":"2.0","id":"1","method":"media.search","params":{"systems":["Arcade"],"maxResults":20}}` and note every `year`, `players` and `arcadeboard` tag.
+2. Repeat for `SNES` and `Genesis`.
+3. Sync in Cartridge, open the Arcade system and compare the Genre, Players, Decade and Board chips with what you noted.
+
+Expected: years read `1991` (or start with it), players are whole numbers, and each game has one board, or a board and a more specific one. If a board comes as a family and a member (`capcom` and `capcom:cps1`), both show as chips: record it here and decide whether the board filter should keep only one. If a year comes in another form, fix `parse_tags`.
+
+Not run yet.
+
+## `Z-META-ABOUT`: description and picture kinds in media.meta
+
+Claim: `media.meta {mediaId}` gives the game's description as `media.title.properties["property:description"]` (a string) and the kinds of picture Core can serve as `availableImageTypes`, on the media or on its title. The launch sheet's About section shows the description and offers the screenshot and title shot only when they are listed.
+
+1. Pick a game whose description shows in Zaparoo's own app, and send `{"jsonrpc":"2.0","id":"1","method":"media.meta","params":{"mediaId":<id>}}`.
+2. Note where the description and `availableImageTypes` are, and their exact shape (a string, or an object with a value).
+3. Open the game's sheet in Cartridge while the device is on.
+
+Expected: the sheet shows the same description, as plain text, and a screenshot and title shot when `availableImageTypes` lists them. If the description sits elsewhere, or `properties` is a list of another shape, change `_property` in `targets/zaparoo.py` and record the shape here.
+
+Not run yet.
+
+## `Z-IMAGE-TYPES`: media.image by picture kind
+
+Claim: `media.image {mediaId, imageTypes: ["screenshot"], maxSize, delivery: "inline"}` returns a screenshot (and `["titleshot"]` a title shot), never the box art in its place, and an error or empty result when the game has none of that kind. Cartridge keeps these pictures apart from covers and asks only for kinds `media.meta` listed.
+
+1. For the game from `Z-META-ABOUT`, send `media.image` with `imageTypes` `["screenshot"]`, then `["titleshot"]`, then `["boxart"]`, and save each picture.
+2. Send `["screenshot"]` for a game whose `availableImageTypes` lacks `screenshot`.
+
+Expected: three different pictures in step 1, and an error or empty data in step 2. If Core falls back to box art for a missing kind, the sheet would show the cover twice: record it here and compare the bytes with the cover before keeping a shot.
+
+Not run yet.

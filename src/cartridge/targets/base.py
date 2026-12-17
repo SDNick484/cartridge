@@ -53,6 +53,21 @@ class SystemAvailability:
 
 
 @dataclass(frozen=True)
+class GameMeta:
+    """What a catalog row's tags say about a game (spec 6.3, 7.1); every field is None or empty when unsaid.
+
+    Values are short plain text (no path separators, no control characters), checked by the target that parsed them.
+    ``genres`` and ``boards`` are (value, label) pairs: the value is what a filter takes, the label what a person reads.
+    """
+
+    year: int | None = None
+    players: int | None = None  # the most players the row names
+    developer: str | None = None
+    genres: tuple[tuple[str, str], ...] = ()  # top-level genres: `shmup:v` counts as `shmup`
+    boards: tuple[tuple[str, str], ...] = ()  # arcade boards
+
+
+@dataclass(frozen=True)
 class CatalogEntry:
     system_id: str
     title: str
@@ -60,6 +75,15 @@ class CatalogEntry:
     abs_path: str
     ref: TargetRef
     has_cover: bool | None = None  # the device's own word on whether it holds art; None when the row didn't say
+    meta: GameMeta = GameMeta()  # from the row's tags; empty when it has none (spec 7.1)
+
+
+@dataclass(frozen=True)
+class MediaAbout:
+    """What a device says about one game when its sheet opens (spec 10): the text as sent, and the picture kinds."""
+
+    description: str | None
+    image_types: tuple[str, ...]  # lower case, e.g. ("boxart", "screenshot", "titleshot")
 
 
 @dataclass(frozen=True)
@@ -140,8 +164,9 @@ class LaunchTarget(Protocol):
     """What a device must do. Failures never leak a transport's own exceptions:
 
     - ``systems``, ``catalog`` and ``history`` raise ``TargetError`` (a half-read catalog must fail the sync,
-      so ``catalog`` raises it mid-iteration too). ``artwork`` returns None when the device has no art and raises
-      ``TargetError`` when it couldn't answer (unreachable, timed out, needs pairing).
+      so ``catalog`` raises it mid-iteration too). ``artwork`` and ``image`` return None when the device has no
+      such picture, and ``about`` None when the device no longer knows the ref; all three raise ``TargetError``
+      when it couldn't answer (unreachable, timed out, needs pairing).
     - ``launch`` and ``return_to_menu`` raise ``LaunchError`` subclasses (``StaleRef`` only from ``launch``).
     """
 
@@ -157,6 +182,11 @@ class LaunchTarget(Protocol):
     async def systems(self) -> list[SystemAvailability]: ...
     def catalog(self) -> AsyncIterator[CatalogEntry]: ...
     async def artwork(self, ref: TargetRef, max_size: int) -> Image | None: ...
+    async def about(self, ref: TargetRef) -> MediaAbout | None: ...
+    async def image(self, ref: TargetRef, kind: str, max_size: int) -> Image | None:
+        """One picture of ``kind`` (``screenshot``, ``titleshot``): never a cover in its place."""
+        ...
+
     async def history(
         self, limit: int, *, pages: int = 1, caught_up: Callable[[list[HistoryEntry]], bool] | None = None
     ) -> list[HistoryEntry]:

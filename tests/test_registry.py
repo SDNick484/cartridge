@@ -14,6 +14,7 @@ from cartridge.targets.base import (
     DeviceStatus,
     HistoryEntry,
     Image,
+    MediaAbout,
     SystemAvailability,
     TargetEvent,
     TargetRef,
@@ -61,6 +62,12 @@ class StubTarget:
         raise NotImplementedError
 
     async def artwork(self, ref: TargetRef, max_size: int) -> Image | None:
+        return None
+
+    async def about(self, ref: TargetRef) -> MediaAbout | None:
+        return None
+
+    async def image(self, ref: TargetRef, kind: str, max_size: int) -> Image | None:
         return None
 
     async def history(

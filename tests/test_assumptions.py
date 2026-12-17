@@ -72,6 +72,22 @@ ASSUMPTIONS: tuple[tuple[str, str], ...] = (
         "A session still running has no `endedAt`, and a later `media.history` read gives the same `startedAt` "
         "with its `endedAt` and final `playTime`",
     ),
+    (
+        "Z-TAGS",
+        "`media.search` rows carry `tags` as `{type, tag, label?}`: `year` a four-digit year, `players` a "
+        "number (or a word), `genre` a value whose top level comes before `:`, `developer` and `arcadeboard` "
+        "short names",
+    ),
+    (
+        "Z-META-ABOUT",
+        '`media.meta` gives the description of a game as `title.properties["property:description"]` and '
+        "its picture kinds as `availableImageTypes` (for example `boxart`, `screenshot`, `titleshot`)",
+    ),
+    (
+        "Z-IMAGE-TYPES",
+        '`media.image` with `imageTypes: ["screenshot"]` or `["titleshot"]` returns that kind of picture, '
+        "never a cover in its place, and an error or empty result when the game has none",
+    ),
 )
 IDS = {i for i, _ in ASSUMPTIONS}
 DOCS = ("README.md", "HARDWARE_VALIDATION.md")
@@ -89,7 +105,7 @@ def doc_ids(name: str) -> set[str]:
 
 def test_ids_are_unique_and_well_formed():
     ids = [i for i, _ in ASSUMPTIONS]
-    assert len(ids) == len(set(ids)) == 18
+    assert len(ids) == len(set(ids)) == 21
     assert all(ID.fullmatch(i) for i in ids)
 
 

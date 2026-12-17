@@ -18,6 +18,8 @@ let busy = false;
 let favoriteChanged = false;
 let uploading = false;
 let edits = 0; // counts the changes made from this sheet, so an older read never replaces a newer answer
+// The About section's answers for this sheet, by version id: an answer, or "loading" while it is being asked for.
+let abouts = new Map();
 
 const COVER_TYPES = ["image/png", "image/jpeg", "image/webp"];
 
@@ -33,6 +35,7 @@ export function initSheet(elements, { isRemote }) {
   ui.dialog.addEventListener("close", () => {
     current = null;
     selectedId = null;
+    abouts = new Map();
     if (favoriteChanged) emit("favorite-changed");
     favoriteChanged = false;
   });
@@ -122,6 +125,7 @@ function render() {
   renderHistory(game);
   renderActions(game, version);
   renderCover(version);
+  renderAbout(version);
 }
 
 function renderArt(version) {
@@ -252,6 +256,67 @@ function timeAgo(iso) {
     text = unit ? new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(Math.round(seconds / size), unit) : "just now";
   }
   return el("time", { datetime: iso, title: fullTime(iso), text });
+}
+
+const PICTURES = { screenshot: "Screenshot", titleshot: "Title screen" };
+
+/**
+ * "About": what Zaparoo's tags and the device say about the selected version (spec 10): year, players, developer,
+ * genres and boards, the description, and a screenshot and title shot. Asked for once per version while the sheet is
+ * open (`/api/games/{id}/about`). Every string is set as text, never as HTML, and the section holds no control, so in
+ * TV mode nothing sits between the D-pad and Play. Hidden while it loads and when there is nothing to say.
+ */
+function renderAbout(version) {
+  const about = abouts.get(version.id);
+  if (about === undefined) loadAbout(version.id);
+  const facts = [];
+  const parts = [];
+  if (about && about !== "loading") {
+    if (about.year) facts.push(String(about.year));
+    if (about.players) facts.push(about.players === 1 ? "1 player" : `up to ${about.players} players`);
+    if (about.developer) facts.push(about.developer);
+    if (facts.length) parts.push(el("p", { class: "about-facts", text: facts.join(" · ") }));
+    if (about.genres.length) parts.push(el("p", { class: "muted", text: `Genre: ${about.genres.join(", ")}` }));
+    if (about.boards.length) parts.push(el("p", { class: "muted", text: `Board: ${about.boards.join(", ")}` }));
+    if (about.description) parts.push(el("p", { class: "about-text", text: about.description }));
+    if (about.images.length) {
+      parts.push(
+        el(
+          "div",
+          { class: "shots" },
+          about.images.map((image) =>
+            el("img", {
+              src: image.url,
+              alt: PICTURES[image.kind] ?? "",
+              loading: "lazy",
+              dataset: { kind: image.kind },
+              on: { error: (event) => event.target.remove() }, // no picture after all: leave no broken frame
+            }),
+          ),
+        ),
+      );
+    }
+  }
+  const key = JSON.stringify(about === "loading" ? null : (about ?? null));
+  if (ui.about.dataset.key === key && ui.about.dataset.id === version.id) return; // unchanged: keep the pictures
+  ui.about.dataset.key = key;
+  ui.about.dataset.id = version.id;
+  ui.about.hidden = parts.length === 0;
+  ui.about.replaceChildren(el("h3", { text: "About" }), ...parts);
+}
+
+async function loadAbout(id) {
+  abouts.set(id, "loading");
+  const mine = abouts;
+  let about = null;
+  try {
+    about = await getJSON(`/api/games/${encodeURIComponent(id)}/about`);
+  } catch {
+    about = null; // the sheet works without it
+  }
+  if (mine !== abouts) return; // the sheet was closed meanwhile
+  abouts.set(id, about);
+  if (current && selectedId === id) renderAbout(selectedVersion());
 }
 
 function renderActions(game, version) {

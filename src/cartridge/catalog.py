@@ -20,18 +20,32 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
 import time
+import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import PurePosixPath
 from typing import Literal
 
-from cartridge.db import ArtRow, Database, GameFilter, GameRow, GroupingRow, GroupPlay, HistoryRow, PlayedTile
+from cartridge.db import (
+    AboutRow,
+    ArtRow,
+    Database,
+    Facets,
+    GameFilter,
+    GameRow,
+    GroupingRow,
+    GroupPlay,
+    HistoryRow,
+    PlayedTile,
+)
 from cartridge.events import EventHub
 from cartridge.ids import game_id
 from cartridge.ratelimit import KeyedTokenBucket
 from cartridge.registry import DeviceRegistry
-from cartridge.targets.base import CatalogEntry, HistoryEntry, SystemAvailability, TargetError
+from cartridge.targets.base import CatalogEntry, HistoryEntry, LaunchTarget, SystemAvailability, TargetError, TargetRef
 from cartridge.variants import Member, arrange, group_key
 
 log = logging.getLogger(__name__)
@@ -46,6 +60,34 @@ CONTINUE_LIMIT = 8  # tiles in the Continue playing row
 PLAY_RECENT = 5  # sessions listed in a game's own play history
 SYNC_NOW_BURST = 1
 SYNC_NOW_REFILL_PER_SECOND = 1 / 60
+SHOT_KINDS = ("screenshot", "titleshot")  # the pictures a sheet shows besides the cover (spec 10)
+DESCRIPTION_MAX = 1200  # characters of a description a sheet shows; a longer one is cut at a word
+ABOUT_FRESH_DAYS = 7  # a stored description is asked for again after this long, when a device is on
+# An absolute path of two or more segments (`/media/fat/games/x`), which a description never needs to show.
+_PATH = re.compile(r"(?<![\w/])/(?:[^\s/]+/)+[^\s/]*")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def clean_description(text: str | None, paths: Sequence[str] = ()) -> str | None:
+    """A device's description as a sheet shows it: plain text (it is set as text, never as HTML), no control
+    characters, no path, blank runs folded, and at most ``DESCRIPTION_MAX`` characters, cut at a word with "…".
+
+    ``paths`` are the game's own paths (absolute and relative, which may hold spaces); they and anything else shaped
+    like an absolute path are dropped.
+    """
+    if text is None:
+        return None
+    text = _CONTROL.sub(" ", unicodedata.normalize("NFC", text).replace("\r\n", "\n").replace("\r", "\n"))
+    for path in sorted({unicodedata.normalize("NFC", p) for p in paths if p}, key=len, reverse=True):
+        text = text.replace(path, "")
+    text = _PATH.sub("", text)
+    paragraphs = (" ".join(p.split()) for p in re.split(r"\n\s*\n", text))  # a single line break is a space
+    text = "\n\n".join(p for p in paragraphs if p)
+    if len(text) > DESCRIPTION_MAX:
+        cut = text[: DESCRIPTION_MAX + 1]
+        at = max(cut.rfind(" "), cut.rfind("\n"))
+        text = cut[: at if at > DESCRIPTION_MAX // 2 else DESCRIPTION_MAX].rstrip() + "…"
+    return text or None
 
 
 def utcnow() -> datetime:
@@ -169,6 +211,21 @@ class GamePlay:
 
 
 @dataclass(frozen=True)
+class GameAbout:
+    """A sheet's "About" section (spec 10): what sync stored, plus what a device said when the sheet opened."""
+
+    game_id: str
+    year: int | None
+    players: int | None
+    developer: str | None
+    genres: list[str]
+    boards: list[str]
+    description: str | None  # cleaned; the stored one when no device that has the game answers
+    images: list[str]  # picture kinds to show (SHOT_KINDS order); empty unless a device that has the game is online
+    online: bool  # a device that has the game is online
+
+
+@dataclass(frozen=True)
 class Availability:
     available: bool
     reason: Literal["not_on_device", "core_missing"] | None
@@ -276,6 +333,7 @@ class Catalog:
         self.hub = hub
         self._now = now
         self._running: dict[str, asyncio.Task[SyncResult]] = {}
+        self._asking: dict[str, asyncio.Task[AboutRow | None]] = {}  # game id -> its media.meta read in flight
         self._sync_now = KeyedTokenBucket(SYNC_NOW_BURST, SYNC_NOW_REFILL_PER_SECOND, clock=clock)
         with self.db.transaction():
             self.regroup()
@@ -298,9 +356,10 @@ class Catalog:
     async def cancel_runs(self) -> None:
         """Cancel every sync in flight and wait for each to record itself as interrupted (shutdown)."""
         runs = list(self._running.values())
-        for run in runs:
-            run.cancel()
-        await asyncio.gather(*runs, return_exceptions=True)
+        asks = list(self._asking.values())  # media.meta reads for a sheet: nobody waits for them at shutdown
+        for task in (*runs, *asks):
+            task.cancel()
+        await asyncio.gather(*runs, *asks, return_exceptions=True)
 
     async def sync_now(self, device: str) -> SyncResult:
         """A user-requested sync: joining a run in flight is free, starting one takes a token."""
@@ -367,6 +426,7 @@ class Catalog:
             gid = game_id(e.system_id, e.rel_path)
             if self.db.upsert_game(gid, e.system_id, e.title, stamp):
                 added += 1
+            self.db.set_game_meta(gid, e.meta)
             self.db.upsert_device_media(device, gid, e.ref.token, e.abs_path, e.rel_path, stamp, e.has_cover)
         return added
 
@@ -645,6 +705,73 @@ class Catalog:
         if row is None:
             return None
         return self._game_items([self.db.primary_of(row.group_key) or row])[0]
+
+    def facets(self, f: GameFilter, *, device: str | None) -> Facets:
+        """The metadata values the list could narrow to, with tile counts (spec 10); no device call."""
+        self._check_device(device)
+        return self.db.facets(replace(f, ribbon=self.ribbon))
+
+    # -- a game's "About" (spec 10) ------------------------------------------------------------------
+
+    def _online_holders(self, game_id: str) -> list[tuple[str, LaunchTarget, TargetRef]]:
+        """Each online device that has the game now, with the ref to ask it by."""
+        out: list[tuple[str, LaunchTarget, TargetRef]] = []
+        for name in self.registry.names():
+            target = self.registry.target(name)
+            media = self.db.device_media(name, game_id)
+            if target is None or media is None or not media.present or not self.registry.status(name).online:
+                continue
+            out.append((name, target, TargetRef(media.media_ref, media.rel_path)))
+        return out
+
+    async def about(self, game_id: str) -> GameAbout | None:
+        """What the sheet's About section shows for one game id (a version), or None for a game not in the catalog.
+
+        The stored metadata needs no device. The description and picture kinds come from ``media.meta`` on an online
+        device that has the game, at most once per ``ABOUT_FRESH_DAYS``, and are kept for when none is on. Pictures
+        are offered only while such a device is online (spec 10).
+        """
+        stored = self.db.game_meta(game_id)
+        if stored is None:
+            return None
+        holders = self._online_holders(game_id)
+        row = self.db.about(game_id)
+        stale = (self._now() - timedelta(days=ABOUT_FRESH_DAYS)).isoformat(timespec="microseconds")
+        if holders and (row is None or row.fetched_at < stale):
+            task = self._asking.get(game_id)
+            if task is None:
+                task = asyncio.create_task(self._ask_about(game_id, holders))
+                self._asking[game_id] = task
+                task.add_done_callback(lambda _: self._asking.pop(game_id, None))
+            row = await asyncio.shield(task) or row
+        images = [k for k in SHOT_KINDS if row is not None and k in row.image_types] if holders else []
+        return GameAbout(
+            game_id,
+            stored.year,
+            stored.players,
+            stored.developer,
+            stored.genres,
+            stored.boards,
+            row.description if row is not None else None,
+            images,
+            bool(holders),
+        )
+
+    async def _ask_about(self, game_id: str, holders: list[tuple[str, LaunchTarget, TargetRef]]) -> AboutRow | None:
+        for name, target, ref in holders:
+            try:
+                said = await target.about(ref)
+            except TargetError as exc:
+                log.info("No description of %s from %s: %s", game_id, name, exc)
+                continue
+            if said is None:  # the ref is stale (a reindex since the last sync): another device may know it
+                continue
+            kinds = [k for k in SHOT_KINDS if k in said.image_types]
+            rows = [m for n in self.registry.names() if (m := self.db.device_media(n, game_id)) is not None]
+            paths = [p for m in rows for p in (m.abs_path, m.rel_path, PurePosixPath(m.abs_path).name)]
+            self.db.set_about(game_id, clean_description(said.description, paths), kinds, self._stamp())
+            return self.db.about(game_id)
+        return None
 
     def systems(self) -> list[SystemItem]:
         """Every system with games: the ribbon's first, in its order, then the rest as the database lists them."""
