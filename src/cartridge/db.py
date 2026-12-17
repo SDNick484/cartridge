@@ -107,9 +107,21 @@ _MIGRATIONS = [
         error TEXT
     );
     """,
+    # version 2: versions of a game (spec 6.2). Until the next regroup every game is a group of its own.
+    """
+    ALTER TABLE games ADD COLUMN group_key TEXT NOT NULL DEFAULT '';
+    ALTER TABLE games ADD COLUMN variant_label TEXT NOT NULL DEFAULT '';
+    ALTER TABLE games ADD COLUMN variant_rank INTEGER;
+    ALTER TABLE games ADD COLUMN is_primary INTEGER NOT NULL DEFAULT 1;
+    UPDATE games SET group_key = id, variant_rank = 0;
+    CREATE INDEX games_group ON games(group_key, is_primary);
+    """,
 ]
 
-_PRESENT_ANYWHERE = "EXISTS (SELECT 1 FROM device_media dm WHERE dm.game_id = g.id AND dm.present = 1)"
+
+def _present_anywhere(alias: str) -> str:
+    # IN, not a correlated EXISTS: device_media's key starts with device, so EXISTS would scan it once per game.
+    return f"{alias}.id IN (SELECT dm.game_id FROM device_media dm WHERE dm.present = 1)"
 
 
 @dataclass(frozen=True)
@@ -121,6 +133,25 @@ class GameRow:
     sort_title: str
     first_seen: str
     updated_at: str
+    group_key: str  # the group of a game (variants.group_key); its own id until the first regroup
+    variant_label: str  # what tells it apart from the other members of its group
+    variant_rank: int | None  # its place among the members the sheet offers, 0 = primary; None when not offered
+    is_primary: bool  # the group's tile
+
+
+@dataclass(frozen=True)
+class GroupingRow:
+    """What a regroup reads for one game. Server-only: ``rel_path`` never leaves the catalog."""
+
+    id: str
+    system_id: str
+    title: str
+    rel_path: str
+    present: bool
+    group_key: str
+    variant_label: str
+    variant_rank: int | None
+    is_primary: bool
 
 
 @dataclass(frozen=True)
@@ -300,10 +331,12 @@ class Database:
         """Insert or refresh a game; True when it is new. `first_seen` never changes."""
         new = self._conn.execute("SELECT 1 FROM games WHERE id = ?", (game_id,)).fetchone() is None
         self._conn.execute(
-            "INSERT INTO games(id, system_id, title, sort_title, first_seen, updated_at) VALUES (?, ?, ?, ?, ?, ?) "
+            # A new game is a group of its own until the sync's regroup places it.
+            "INSERT INTO games(id, system_id, title, sort_title, first_seen, updated_at, group_key, variant_rank) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 0) "
             "ON CONFLICT(id) DO UPDATE SET title = excluded.title, sort_title = excluded.sort_title, "
             "updated_at = excluded.updated_at",
-            (game_id, system_id, title, sort_title(title), now, now),
+            (game_id, system_id, title, sort_title(title), now, now, game_id),
         )
         return new
 
@@ -328,6 +361,24 @@ class Database:
             (device, run_stamp),
         )
         return cur.rowcount
+
+    def grouping_rows(self) -> list[GroupingRow]:
+        """Every game with what a regroup needs; ``rel_path`` is the same on every device (it is in the id)."""
+        rows = self._conn.execute(
+            "SELECT g.id, g.system_id, g.title, g.group_key, g.variant_label, g.variant_rank, g.is_primary, "
+            "COALESCE(MIN(dm.rel_path), '') AS rel_path, COALESCE(MAX(dm.present), 0) AS present "
+            "FROM games g LEFT JOIN device_media dm ON dm.game_id = g.id GROUP BY g.id"
+        ).fetchall()
+        return [
+            GroupingRow(**{**dict(r), "present": bool(r["present"]), "is_primary": bool(r["is_primary"])}) for r in rows
+        ]
+
+    def set_grouping(self, rows: Sequence[tuple[str, str, int | None, str]]) -> None:
+        """Store (group_key, variant_label, variant_rank, game id) for each game whose placement changed."""
+        self._conn.executemany(
+            "UPDATE games SET group_key = ?, variant_label = ?, variant_rank = ?, is_primary = (? IS 0) WHERE id = ?",
+            [(key, label, rank, rank, gid) for key, label, rank, gid in rows],
+        )
 
     # -- sync runs ---------------------------------------------------------------------------
 
@@ -380,13 +431,36 @@ class Database:
         return None if r is None else str(r["game_id"])
 
     _GAME_SELECT = (
-        "SELECT g.id, g.system_id, s.name AS system_name, g.title, g.sort_title, g.first_seen, g.updated_at "
+        "SELECT g.id, g.system_id, s.name AS system_name, g.title, g.sort_title, g.first_seen, g.updated_at, "
+        "g.group_key, g.variant_label, g.variant_rank, g.is_primary "
         "FROM games g JOIN systems s ON s.id = g.system_id"
     )
 
+    @staticmethod
+    def _game_row(r: sqlite3.Row) -> GameRow:
+        return GameRow(**{**dict(r), "is_primary": bool(r["is_primary"])})
+
     def game(self, game_id: str) -> GameRow | None:
         r = self._conn.execute(f"{self._GAME_SELECT} WHERE g.id = ?", (game_id,)).fetchone()
-        return None if r is None else GameRow(**dict(r))
+        return None if r is None else self._game_row(r)
+
+    def primary_of(self, group_key: str) -> GameRow | None:
+        """A tile's primary member: the one game of the group the grid shows."""
+        r = self._conn.execute(
+            f"{self._GAME_SELECT} WHERE g.group_key = ? AND g.is_primary = 1 ORDER BY g.id LIMIT 1", (group_key,)
+        ).fetchone()
+        return None if r is None else self._game_row(r)
+
+    def group_members(self, group_keys: Sequence[str]) -> list[GameRow]:
+        """The offered members of each group, in the sheet's order (primary first)."""
+        if not group_keys:
+            return []
+        rows = self._conn.execute(
+            f"{self._GAME_SELECT} WHERE g.group_key IN ({_marks(len(group_keys))}) AND g.variant_rank IS NOT NULL "
+            "ORDER BY g.group_key, g.variant_rank, g.id",
+            list(group_keys),
+        ).fetchall()
+        return [self._game_row(r) for r in rows]
 
     def query_games(
         self,
@@ -399,30 +473,35 @@ class Database:
         offset: int,
         limit: int,
     ) -> tuple[list[GameRow], int]:
-        where: list[str] = []
-        params: list[object] = []
-        if system is not None:
-            where.append("g.system_id = ?")
-            params.append(system)
+        """One row per group (its primary member), for groups with an offered member that passes every filter.
+
+        Each filter is one (condition on the member ``m``, parameters) entry below; a new filter is one more line.
+        """
         match = fts_query(q) if q is not None else None
-        if match is not None:
-            where.append("g.seq IN (SELECT rowid FROM games_fts WHERE games_fts MATCH ?)")
-            params.append(match)
-        if present_on is not None:
-            where.append(
-                "EXISTS (SELECT 1 FROM device_media dm WHERE dm.game_id = g.id AND dm.device = ? AND dm.present = 1)"
+        filters: list[tuple[str, tuple[object, ...]] | None] = [
+            ("m.variant_rank IS NOT NULL", ()),  # offered members only
+            ("m.system_id = ?", (system,)) if system is not None else None,
+            ("m.seq IN (SELECT rowid FROM games_fts WHERE games_fts MATCH ?)", (match,)) if match is not None else None,
+            (
+                "EXISTS (SELECT 1 FROM device_media dm WHERE dm.game_id = m.id AND dm.device = ? AND dm.present = 1)",
+                (present_on,),
             )
-            params.append(present_on)
-        elif not include_unavailable:
-            where.append(_PRESENT_ANYWHERE)
-        if favorites:
-            where.append("g.id IN (SELECT game_id FROM favorites)")
-        clause = f" WHERE {' AND '.join(where)}" if where else ""
+            if present_on is not None
+            else None,
+            (_present_anywhere("m"), ()) if present_on is None and not include_unavailable else None,
+            ("m.id IN (SELECT game_id FROM favorites)", ()) if favorites else None,
+        ]
+        where = [f for f in filters if f is not None]
+        params = [p for _, ps in where for p in ps]
+        clause = (
+            " WHERE g.is_primary = 1 AND g.group_key IN "
+            f"(SELECT m.group_key FROM games m WHERE {' AND '.join(cond for cond, _ in where)})"
+        )
         total = int(self._conn.execute(f"SELECT COUNT(*) FROM games g{clause}", params).fetchone()[0])
         rows = self._conn.execute(
             f"{self._GAME_SELECT}{clause} ORDER BY g.sort_title, g.id LIMIT ? OFFSET ?", [*params, limit, offset]
         ).fetchall()
-        return [GameRow(**dict(r)) for r in rows], total
+        return [self._game_row(r) for r in rows], total
 
     def presence(self, game_ids: Sequence[str]) -> dict[str, dict[str, PresenceRow]]:
         out: dict[str, dict[str, PresenceRow]] = {}
@@ -441,8 +520,9 @@ class Database:
 
     def systems_with_games(self) -> list[SystemRow]:
         rows = self._conn.execute(
-            "SELECT s.id, s.name, s.manufacturer, s.release_date, COUNT(g.id) AS game_count "
-            f"FROM systems s JOIN games g ON g.system_id = s.id AND {_PRESENT_ANYWHERE} "
+            "SELECT s.id, s.name, s.manufacturer, s.release_date, COUNT(DISTINCT g.group_key) AS game_count "
+            "FROM systems s JOIN games g ON g.system_id = s.id AND g.variant_rank IS NOT NULL "
+            f"AND {_present_anywhere('g')} "
             "GROUP BY s.id ORDER BY s.name, s.id"
         ).fetchall()
         return [SystemRow(**dict(r)) for r in rows]

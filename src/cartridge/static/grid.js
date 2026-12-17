@@ -132,7 +132,10 @@ function gamesPath(offset, limit) {
   return `/api/games?${params}`;
 }
 
-/** The recently played list is small and unpaged: resolve each entry to a game and show them all. */
+/**
+ * The recently played list is small and unpaged: resolve each entry to a game and show them all. Two versions
+ * of one game are one tile, the newest one played; its sheet opens on that version.
+ */
 async function recentGames() {
   const device = getSelected();
   const rows = await getJSON("/api/recent");
@@ -152,7 +155,12 @@ async function recentGames() {
     ),
   );
   const needle = query.toLowerCase();
-  return games.filter((g) => g && g.title.toLowerCase().includes(needle));
+  const tiles = new Set();
+  return games.filter((g) => {
+    if (!g || tiles.has(g.id) || !g.title.toLowerCase().includes(needle)) return false;
+    tiles.add(g.id);
+    return true;
+  });
 }
 
 /**
@@ -236,6 +244,8 @@ function unavailableReason(game) {
   return REASONS[entry.reason] ?? "not available";
 }
 
+const versionCount = (game) => (Array.isArray(game.variants) ? game.variants.length : 1);
+
 function tile(game) {
   const reason = unavailableReason(game);
   return el(
@@ -244,11 +254,12 @@ function tile(game) {
       type: "button",
       class: reason ? "tile unavailable" : "tile",
       dataset: { id: game.id },
-      on: { click: () => onOpen(game) },
+      on: { click: () => onOpen(game, game.recent ? game.recent.game : null) },
     },
     el("span", { class: "frame" }, el("img", { src: `/art/${encodeURIComponent(game.id)}`, loading: "lazy", alt: "" })),
     el("span", { class: "tile-title", text: game.title }),
     el("span", { class: "tile-sub", text: game.system_name }),
+    versionCount(game) > 1 ? el("span", { class: "tile-versions", text: `${versionCount(game)} versions` }) : null,
     game.recent ? el("span", { class: "tile-sub", text: recentLine(game.recent) }) : null,
     reason ? el("span", { class: "tile-reason", text: reason }) : null,
   );

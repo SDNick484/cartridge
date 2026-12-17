@@ -380,6 +380,22 @@ dialog.sheet::backdrop {
   gap: 10px;
 }
 
+.versions-wrap {
+  display: grid;
+  gap: 6px;
+}
+
+.versions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tile-versions {
+  color: var(--accent-2);
+  font-size: 0.75rem;
+}
+
 .plain {
   padding: 0;
   list-style: none;
@@ -460,7 +476,7 @@ body.tv .tile-title {
   font-size: 1.1rem;
 }
 
-body.tv .tile-sub, body.tv .tile-reason {
+body.tv .tile-sub, body.tv .tile-reason, body.tv .tile-versions {
   font-size: 0.9rem;
 }
 

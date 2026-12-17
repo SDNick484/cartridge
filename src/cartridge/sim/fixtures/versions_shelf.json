@@ -1,0 +1,210 @@
+{
+  "name": "Versions Shelf",
+  "model": "MiSTer FPGA",
+  "systems": [
+    {
+      "id": "Arcade",
+      "name": "Arcade"
+    },
+    {
+      "id": "PSX",
+      "name": "PlayStation",
+      "manufacturer": "Sony",
+      "releaseDate": "1994-12-03"
+    },
+    {
+      "id": "Genesis",
+      "name": "Genesis",
+      "manufacturer": "Sega",
+      "releaseDate": "1988-10-29"
+    }
+  ],
+  "launchers": [
+    {
+      "id": "arcade",
+      "systemId": "Arcade",
+      "available": true
+    },
+    {
+      "id": "psx",
+      "systemId": "PSX",
+      "available": true
+    },
+    {
+      "id": "genesis",
+      "systemId": "Genesis",
+      "available": true
+    }
+  ],
+  "media": [
+    {
+      "mediaId": 401,
+      "titleId": 401,
+      "name": "Raiden II",
+      "system": {
+        "id": "Arcade",
+        "name": "Arcade"
+      },
+      "path": "/media/fat/_Arcade/_alternatives/_Raiden II/Raiden II (Europe 000620).mra",
+      "relativePath": "Arcade/_alternatives/_Raiden II/Raiden II (Europe 000620).mra",
+      "zapScript": "Arcade/_alternatives/_Raiden II/Raiden II (Europe 000620).mra",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "mra",
+          "type": "extension"
+        }
+      ]
+    },
+    {
+      "mediaId": 402,
+      "titleId": 402,
+      "name": "Raiden II",
+      "system": {
+        "id": "Arcade",
+        "name": "Arcade"
+      },
+      "path": "/media/fat/_Arcade/Raiden II (US, set 1).mra",
+      "relativePath": "Arcade/Raiden II (US, set 1).mra",
+      "zapScript": "Arcade/Raiden II (US, set 1).mra",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "mra",
+          "type": "extension"
+        }
+      ]
+    },
+    {
+      "mediaId": 403,
+      "titleId": 403,
+      "name": "Raiden II",
+      "system": {
+        "id": "Arcade",
+        "name": "Arcade"
+      },
+      "path": "/media/fat/_Arcade/_alternatives/_Raiden II/Raiden II (US, set 1).mra",
+      "relativePath": "Arcade/_alternatives/_Raiden II/Raiden II (US, set 1).mra",
+      "zapScript": "Arcade/_alternatives/_Raiden II/Raiden II (US, set 1).mra",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "mra",
+          "type": "extension"
+        }
+      ]
+    },
+    {
+      "mediaId": 404,
+      "titleId": 404,
+      "name": "Raiden II",
+      "system": {
+        "id": "Arcade",
+        "name": "Arcade"
+      },
+      "path": "/media/fat/_Arcade/_alternatives/_Raiden II/Raiden II (Japan).mra",
+      "relativePath": "Arcade/_alternatives/_Raiden II/Raiden II (Japan).mra",
+      "zapScript": "Arcade/_alternatives/_Raiden II/Raiden II (Japan).mra",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "mra",
+          "type": "extension"
+        }
+      ]
+    },
+    {
+      "mediaId": 405,
+      "titleId": 405,
+      "name": "Chrono Cross",
+      "system": {
+        "id": "PSX",
+        "name": "PlayStation"
+      },
+      "path": "/media/fat/games/PSX/NAS/Chrono Cross (USA) (Disc 2).chd",
+      "relativePath": "PSX/NAS/Chrono Cross (USA) (Disc 2).chd",
+      "zapScript": "PSX/NAS/Chrono Cross (USA) (Disc 2).chd",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "chd",
+          "type": "extension"
+        }
+      ]
+    },
+    {
+      "mediaId": 406,
+      "titleId": 406,
+      "name": "Chrono Cross",
+      "system": {
+        "id": "PSX",
+        "name": "PlayStation"
+      },
+      "path": "/media/fat/games/PSX/NAS/Chrono Cross (USA) (Disc 1).chd",
+      "relativePath": "PSX/NAS/Chrono Cross (USA) (Disc 1).chd",
+      "zapScript": "PSX/NAS/Chrono Cross (USA) (Disc 1).chd",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "chd",
+          "type": "extension"
+        }
+      ]
+    },
+    {
+      "mediaId": 407,
+      "titleId": 407,
+      "name": "Aero the Acro-Bat",
+      "system": {
+        "id": "Genesis",
+        "name": "Genesis"
+      },
+      "path": "/media/fat/games/Genesis/NAS/genesis/Aero the Acro-Bat (USA).zip/Aero the Acro-Bat (USA).md",
+      "relativePath": "Genesis/NAS/genesis/Aero the Acro-Bat (USA).zip/Aero the Acro-Bat (USA).md",
+      "zapScript": "Genesis/NAS/genesis/Aero the Acro-Bat (USA).zip/Aero the Acro-Bat (USA).md",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "md",
+          "type": "extension"
+        }
+      ]
+    },
+    {
+      "mediaId": 408,
+      "titleId": 408,
+      "name": "Aero the Acro-Bat",
+      "system": {
+        "id": "Genesis",
+        "name": "Genesis"
+      },
+      "path": "/media/fat/games/Genesis/NAS/Aero the Acro-Bat (USA).zip/Aero the Acro-Bat (USA).md",
+      "relativePath": "Genesis/NAS/Aero the Acro-Bat (USA).zip/Aero the Acro-Bat (USA).md",
+      "zapScript": "Genesis/NAS/Aero the Acro-Bat (USA).zip/Aero the Acro-Bat (USA).md",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "md",
+          "type": "extension"
+        }
+      ]
+    }
+  ],
+  "history": [
+    {
+      "systemId": "PSX",
+      "systemName": "PlayStation",
+      "mediaName": "Chrono Cross",
+      "mediaPath": "/media/fat/games/PSX/NAS/Chrono Cross (USA) (Disc 2).chd",
+      "startedAt": "2026-11-03T18:00:00+00:00",
+      "endedAt": "2026-11-03T19:00:00+00:00",
+      "playTime": 3600,
+      "mediaId": 405,
+      "launcherId": "PSX",
+      "zapScript": "PSX/NAS/Chrono Cross (USA) (Disc 2).chd",
+      "hasCover": false,
+      "sessionSource": "active_media",
+      "sessionConfidence": "exact"
+    }
+  ]
+}

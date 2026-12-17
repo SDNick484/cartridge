@@ -13,11 +13,12 @@ Zaparoo Core, shows it as a cover-art grid, and launches games on a chosen devic
 - `errors.py`: `ApiError`, shared by `launch.py` and `web/`.
 - `config.py`: env settings and `devices.yaml` loading.
 - `ids.py`: stable game ids from system and relative path.
-- `db.py`: SQLite schema and queries (FTS search, history, launches).
+- `variants.py`: versions of a game: the group key, the primary member's order and the variant label (pure).
+- `db.py`: SQLite schema and queries (FTS search, one row per group, history, launches).
 - `zaparoo_client.py`: Zaparoo Core WebSocket JSON-RPC client; owns the method allow-list.
 - `registry.py`: device registry and connection state (availability lives in `catalog.py`).
 - `events.py`: SSE hub with client cap.
-- `catalog.py`: library sync per device; present flags.
+- `catalog.py`: library sync per device; present flags; `regroup` places each game in its group.
 - `art.py`: artwork lookup, cache and placeholder tiles.
 - `launch.py`: launch validation order and rate limits.
 - `hook.py`: the optional per-device pre-launch webhook (`HookSender`); keeps its URL out of logs.

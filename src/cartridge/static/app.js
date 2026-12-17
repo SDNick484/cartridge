@@ -55,6 +55,8 @@ async function main() {
       art: $("sheet-art"),
       title: $("sheet-title"),
       system: $("sheet-system"),
+      versionsWrap: $("sheet-versions-wrap"),
+      versions: $("sheet-versions"),
       devices: $("sheet-devices"),
       star: $("star"),
       play: $("play"),

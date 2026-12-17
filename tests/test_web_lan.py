@@ -25,6 +25,7 @@ pytestmark = pytest.mark.anyio
 
 SONIC = game_id("Genesis", "Sonic the Hedgehog (USA, Europe).md")
 METROID = game_id("SNES", "Super Metroid (USA).sfc")
+METROID_EUROPE = game_id("SNES", "Super Metroid (Europe).sfc")
 FAMILY_ONLY = game_id("NES", "Family Only Quest (USA).nes")
 HOSTS = frozenset({"cartridge.local"})
 
@@ -194,6 +195,21 @@ async def test_launch_end_to_end(lan: httpx.AsyncClient, sim: Simulation) -> Non
     assert "run" in family(sim).fake.methods
 
 
+async def test_launch_a_version_that_is_not_the_tile(lan: httpx.AsyncClient, sim: Simulation, core: Core) -> None:
+    body = launch_body(game=METROID_EUROPE)
+    r = await lan.post("/api/launch", content=json.dumps(body), headers=W)
+    assert r.status_code == 200 and r.json() == {"device": "family-room", "game": METROID_EUROPE, "started": True}
+    fake = family(sim).fake
+    assert fake.active is not None and fake.active["zapScript"] == "SNES/Super Metroid (Europe).sfc"
+    await wait_for(lambda: core.registry.status("family-room").now_playing is not None)
+    devices = {d["name"]: d for d in (await lan.get("/api/devices")).json()}
+    assert devices["family-room"]["now_playing"]["game"] == METROID_EUROPE
+    # the version is checked like any game: Europe isn't on office, though the tile is
+    r = await lan.post("/api/launch", content=json.dumps(launch_body(device="office", game=METROID_EUROPE)), headers=W)
+    assert r.status_code == 409 and r.json()["code"] == "not_on_device"
+    assert office(sim).fake.methods.count("run") == 0
+
+
 async def test_launch_playing_conflict_payload(lan: httpx.AsyncClient, sim: Simulation, core: Core) -> None:
     fake = family(sim).fake
     media = next(m for m in fake.media if m["name"] == "Super Metroid")
@@ -326,7 +342,15 @@ async def test_games_api(lan: httpx.AsyncClient) -> None:
 
     everything = (await lan.get("/api/games", params={"limit": 500})).json()
     by_title = {g["title"]: g for g in everything["games"]}
-    assert set(by_title["Family Only Quest"]) == {"id", "title", "system_id", "system_name", "favorite", "devices"}
+    assert set(by_title["Family Only Quest"]) == {
+        "id",
+        "title",
+        "system_id",
+        "system_name",
+        "favorite",
+        "devices",
+        "variants",
+    }
     avail = by_title["Family Only Quest"]["devices"]
     assert avail["family-room"] == {"available": True, "reason": None}
     assert avail["office"] == {"available": False, "reason": "not_on_device"}
@@ -347,6 +371,49 @@ async def test_games_api(lan: httpx.AsyncClient) -> None:
 async def test_search_api_survives_syntax(lan: httpx.AsyncClient, q: str) -> None:
     r = await lan.get("/api/games", params={"q": q})
     assert r.status_code == 200 and "games" in r.json()
+
+
+async def test_games_list_one_tile_per_game_with_its_versions(lan: httpx.AsyncClient) -> None:
+    games = (await lan.get("/api/games", params={"limit": 500})).json()["games"]
+    metroids = [g for g in games if g["title"] == "Super Metroid"]
+    assert len(metroids) == 1
+    metroid = metroids[0]
+    assert metroid["id"] == METROID and metroid["devices"]["office"] == {"available": True, "reason": None}
+    assert metroid["variants"] == [
+        {
+            "id": METROID,
+            "label": "USA",
+            "favorite": False,
+            "devices": {
+                "family-room": {"available": True, "reason": None},
+                "office": {"available": True, "reason": None},
+            },
+        },
+        {
+            "id": METROID_EUROPE,
+            "label": "Europe",
+            "favorite": False,
+            "devices": {
+                "family-room": {"available": True, "reason": None},
+                "office": {"available": False, "reason": "not_on_device"},
+            },
+        },
+    ]
+    sonic = next(g for g in games if g["id"] == SONIC)
+    assert [v["id"] for v in sonic["variants"]] == [SONIC]  # one version: one entry
+
+
+async def test_game_detail_from_any_version(lan: httpx.AsyncClient) -> None:
+    listed = next(g for g in (await lan.get("/api/games", params={"q": "metroid"})).json()["games"])
+    for gid in (METROID, METROID_EUROPE):
+        r = await lan.get(f"/api/games/{gid}")
+        assert r.status_code == 200 and r.json() == listed
+    r = await lan.post(f"/api/favorites/{METROID_EUROPE}", content=b"{}", headers=W)
+    assert r.status_code == 200
+    detail = (await lan.get(f"/api/games/{METROID}")).json()
+    assert detail["favorite"] is True and [v["favorite"] for v in detail["variants"]] == [False, True]
+    favorites = (await lan.get("/api/games", params={"favorites": "1"})).json()
+    assert [g["id"] for g in favorites["games"]] == [METROID]
 
 
 async def test_game_detail(lan: httpx.AsyncClient) -> None:

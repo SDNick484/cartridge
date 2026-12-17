@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from cartridge.db import Database, HistoryRow, fts_query
+from cartridge.db import _MIGRATIONS, Database, HistoryRow, fts_query
 
 T0 = "2026-11-07T10:00:00Z"
 T1 = "2026-11-07T11:00:00Z"
@@ -39,11 +39,11 @@ def titles(db: Database, **kw: object) -> list[str]:
     return [r.title for r in rows]
 
 
-def test_migrates_to_version_1(tmp_path: Path) -> None:
+def test_migrates_to_the_latest_version(tmp_path: Path) -> None:
     path = tmp_path / "sub" / "c.db"
     d = Database.open(path)
     assert d.ping()
-    assert d._conn.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert d._conn.execute("PRAGMA user_version").fetchone()[0] == len(_MIGRATIONS)
     assert d._conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
     assert d._conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     d.upsert_system("snes", "Super Nintendo", None, None)

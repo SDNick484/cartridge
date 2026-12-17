@@ -200,6 +200,10 @@ Set these in `/etc/conf.d/cartridge` (or the environment of `cartridge serve`).
 | `SYNC_INTERVAL_HOURS` | `6` | How often each device's catalog is synced |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` |
 
+## Versions of a game
+
+A library often holds one game several times: arcade alternates under `_alternatives`, one disc per file, two regions, or the same ROM in two folders. Cartridge shows each game once. Entries of one system whose titles match are one tile, and the tile's sheet has a **Version** picker when there is more than one to choose from, labelled from the file name (`US, set 1`, `Europe`, `Disc 2`). The tile is the version found first in this order: not under `_alternatives`, lowest disc, region USA, then World, Europe and Japan, then the shortest path. Play launches the version you pick, the star stars that version, and the device list shows where that version is. A tile counts as a favorite when any of its versions is one, and as available on a device when any of them is there. The same file in two folders has the same label, so only one copy is offered.
+
 ## Artwork sources and their terms
 
 Covers are looked up in this order and cached under `DATA_DIR/art`:
@@ -307,7 +311,7 @@ python3.11 -m venv .venv && . .venv/bin/activate && python -m pip install -e ".[
 cartridge simulate        # two simulated MiSTers and a server at http://127.0.0.1:8770/
 ```
 
-`simulate` starts two fake Zaparoo devices (`family-room` and `office`) with a small generated library and a server pointed at them. Options: `--dir <path>` for where it keeps its files (default `./sim-data`), `--lan-bind HOST:PORT`, `--batocera` to add a third, simulated Batocera device (`game-room`, with Batocera-style paths that share most games with the MiSTers), and `--fakes-only` to start only the fake devices and print the path of their `devices.yaml`. It never touches a real device. Set `ART_ONLINE=0` to keep it off the internet.
+`simulate` starts two fake Zaparoo devices (`family-room` and `office`) with a small generated library (Super Metroid has two versions) and a server pointed at them. Options: `--dir <path>` for where it keeps its files (default `./sim-data`), `--lan-bind HOST:PORT`, `--batocera` to add a third, simulated Batocera device (`game-room`, with Batocera-style paths that share most games with the MiSTers), and `--fakes-only` to start only the fake devices and print the path of their `devices.yaml`. It never touches a real device. Set `ART_ONLINE=0` to keep it off the internet.
 `--pre-launch-hook` gives `family-room` a [pre-launch hook](#pre-launch-hook) pointed at a tiny local receiver that prints each event it gets.
 
 For development, see [CLAUDE.md](CLAUDE.md): the verification gate is `python -m pytest && python -m ruff check . && python -m ruff format --check . && python -m mypy && python scripts/check_js.py`, and browser smoke tests run with `python -m pytest -m e2e`.

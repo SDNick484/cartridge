@@ -83,9 +83,10 @@ async def test_the_simulated_device_is_batocera(mixed: Simulation, registry: Dev
 
 async def test_shared_games_appear_once_and_are_available_on_both(db: Database, catalog: Catalog) -> None:
     for title in SHARED:
-        (gid,) = ids_titled(db, title)
+        # A title can have other versions on one machine only (Super Metroid, Europe): exactly one id is shared.
+        shared = [g for g in ids_titled(db, title) if set(db.presence([g])[g]) == {"family-room", "game-room"}]
+        (gid,) = shared
         presence = db.presence([gid])[gid]
-        assert set(presence) == {"family-room", "game-room"}
         assert all(p.present and p.system_available for p in presence.values()), (title, presence)
     assert db.presence([SONIC])[SONIC]["game-room"].present  # Genesis from the `megadrive` folder
 
