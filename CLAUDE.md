@@ -17,6 +17,8 @@ Zaparoo Core, shows it as a cover-art grid, and launches games on a chosen devic
 - `db.py`: SQLite schema and queries (FTS search, one row per group, history, launches).
 - `zaparoo_client.py`: Zaparoo Core WebSocket JSON-RPC client; owns the method allow-list.
 - `registry.py`: device registry and connection state (availability lives in `catalog.py`).
+- `icons.py`: system icons: the id-to-file table for the bundled drawings (`static/icons/`), the generic fallback, and the
+  optional `<data dir>/icons` overrides.
 - `events.py`: SSE hub with client cap.
 - `catalog.py`: library sync per device; present flags; `regroup` places each game in its group.
 - `art.py`: artwork lookup, cache and placeholder tiles.

@@ -694,3 +694,43 @@ def test_a_late_answer_to_opening_the_sheet_does_not_undo_an_upload(fresh_server
     expect(page.locator("#sheet-art")).to_have_attribute("src", uploaded)
     expect(page.locator("#cover-auto")).to_be_visible()
     no_console_problems(page)
+
+
+def test_system_icons_load_beside_the_names(ribbon_server: str, open_page: OpenPage) -> None:
+    page = open_page(ribbon_server)
+    expect(tiles(page).first).to_be_visible()
+    ribbon = page.locator("#chips .chip")
+
+    def icon_state(img: Locator) -> dict:
+        img.evaluate("i => i.decode().catch(() => {})")  # settled, loaded or not
+        return img.evaluate(
+            "i => ({w: i.naturalWidth, h: i.naturalHeight, ok: i.complete, alt: i.getAttribute('alt'),"
+            " box: i.getBoundingClientRect().width, filter: getComputedStyle(i).filter})"
+        )
+
+    # Each system chip has a decorative image that loaded, and its name is still text.
+    for key, name in (("system:Genesis", "Genesis"), ("system:SNES", "Super Nintendo")):
+        state = icon_state(chip(page, key).locator("img"))
+        assert state["ok"] and state["w"] > 0 and state["h"] > 0 and state["alt"] == "", key
+        assert state["box"] == 24  # a fixed box, so the ribbon doesn't shift as pictures load
+        expect(chip(page, key)).to_have_text(name)
+        expect(chip(page, key).locator("img")).to_have_attribute("src", re.compile(r"^/static/icons/\w+\.svg$"))
+        assert icon_state(chip(page, key).locator("img"))["filter"] == "none"  # unpressed: the white outline
+    # The fixed chips keep text only.
+    for key in ("all", "favorites", "recent", "others"):
+        expect(chip(page, key).locator("img")).to_have_count(0)
+    assert ribbon.locator("img").count() == 2
+
+    # Pressed, the outline is darkened to read on the light fill.
+    chip(page, "system:SNES").click()
+    expect(chip(page, "system:SNES")).to_have_attribute("aria-pressed", "true")
+    assert "brightness(0)" in icon_state(chip(page, "system:SNES").locator("img"))["filter"]
+
+    # The Others card has one too, before the name.
+    chip(page, "others").click()
+    card = page.locator(".system-card").first
+    expect(card).to_be_visible()
+    state = icon_state(card.locator("img"))
+    assert state["ok"] and state["w"] > 0 and state["alt"] == ""
+    expect(card.locator(".card-name")).to_have_text("NES")
+    no_console_problems(page)

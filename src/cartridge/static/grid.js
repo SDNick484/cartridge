@@ -77,22 +77,36 @@ export async function loadChips() {
     ["all", "A–Z"],
     ["favorites", "Favorites"],
     ["recent", "Recently played"],
-    ...systems.filter((s) => s.pinned).map((s) => [`system:${s.id}`, s.name]),
+    ...systems.filter((s) => s.pinned).map((s) => [`system:${s.id}`, s.name, s.icon_url]),
     ...(others ? [["others", "Others"]] : []),
   ];
-  ui.chips.replaceChildren(...chips.map(([key, label]) => makeChip(key, label)));
+  ui.chips.replaceChildren(...chips.map(([key, label, icon]) => makeChip(key, label, icon)));
 }
 
-/** One ribbon chip: the view it chooses is its `key`. */
-function makeChip(key, label) {
-  return el("button", {
-    type: "button",
-    class: "chip",
-    text: label,
-    dataset: { key },
-    "aria-pressed": String(key === activeKey()),
-    on: { click: () => chooseView(key) },
-  });
+/**
+ * A system's picture, before its name. Decorative (alt is empty: the name is read once), at a fixed size set in
+ * CSS so nothing shifts as it loads. A bundled icon is a white outline that the pressed chip darkens; a custom
+ * picture is shown as it is.
+ */
+function makeIcon(url) {
+  if (!url) return null;
+  return el("img", { class: url.startsWith("/static/icons/") ? "sys-icon bundled" : "sys-icon", src: url, alt: "" });
+}
+
+/** One ribbon chip: the view it chooses is its `key`. A system chip has its icon before the name. */
+function makeChip(key, label, icon) {
+  return el(
+    "button",
+    {
+      type: "button",
+      class: "chip",
+      dataset: { key },
+      "aria-pressed": String(key === activeKey()),
+      on: { click: () => chooseView(key) },
+    },
+    makeIcon(icon),
+    el("span", { text: label }),
+  );
 }
 
 /** One card on the Others page: a system that is not on the ribbon. */
@@ -100,7 +114,7 @@ function makeCard(system) {
   return el(
     "button",
     { type: "button", class: "system-card", dataset: { system: system.id }, on: { click: () => openFromOthers(system) } },
-    el("span", { class: "card-name", text: system.name }),
+    el("span", { class: "card-head" }, makeIcon(system.icon_url), el("span", { class: "card-name", text: system.name })),
     system.manufacturer ? el("span", { class: "card-sub", text: system.manufacturer }) : null,
     el("span", { class: "card-sub", text: `${system.game_count} ${system.game_count === 1 ? "game" : "games"}` }),
     el("span", { class: "card-sub", text: `id ${system.id}` }), // what RIBBON_SYSTEMS takes

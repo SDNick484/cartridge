@@ -36,7 +36,7 @@ cartridge = "cartridge.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-cartridge = ["sim/fixtures/*.json", "static/*", "static/fonts/*"]
+cartridge = ["sim/fixtures/*.json", "static/*", "static/fonts/*", "static/icons/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

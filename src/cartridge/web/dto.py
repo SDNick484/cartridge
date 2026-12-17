@@ -20,6 +20,7 @@ from cartridge.catalog import (
     SystemItem,
 )
 from cartridge.core import Core
+from cartridge.icons import IconStore
 
 Mode = Literal["lan", "remote"]
 
@@ -79,6 +80,7 @@ class SystemDTO(TypedDict):
     manufacturer: str | None
     game_count: int
     pinned: bool
+    icon_url: str  # always set: a custom icon's route (with a version), else a bundled file
 
 
 class AvailabilityDTO(TypedDict):
@@ -266,8 +268,15 @@ def devices_dto(core: Core) -> list[DeviceDTO]:
     return [device_dto(core, n) for n in core.registry.names()]
 
 
-def system_dto(s: SystemItem) -> SystemDTO:
-    return SystemDTO(id=s.id, name=s.name, manufacturer=s.manufacturer, game_count=s.game_count, pinned=s.pinned)
+def system_dto(s: SystemItem, icons: IconStore) -> SystemDTO:
+    return SystemDTO(
+        id=s.id,
+        name=s.name,
+        manufacturer=s.manufacturer,
+        game_count=s.game_count,
+        pinned=s.pinned,
+        icon_url=icons.url(s.id),
+    )
 
 
 def _devices(availability: dict[str, Availability]) -> dict[str, AvailabilityDTO]:
