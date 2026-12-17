@@ -16,6 +16,8 @@ from cartridge.catalog import (
     Library,
     PlayDevice,
     PlayedItem,
+    RatedItem,
+    Ratings,
     RecentItem,
     Stats,
     SyncState,
@@ -110,6 +112,9 @@ class GameDTO(TypedDict):
     devices: dict[str, AvailabilityDTO]  # the union over members
     variants: list[VariantDTO]  # the offered members, primary first; one entry for a game with one version
     art_url: str  # the tile's art: the primary's, as VariantDTO.art_url
+    rating: (
+        float | None
+    )  # stars, 0.5 to 5 in halves: the tile's own, whichever version it was set from; null if unrated
 
 
 class PlayDeviceDTO(TypedDict):
@@ -286,6 +291,38 @@ class LibraryDTO(TypedDict):
     covers: LibraryCoversDTO
 
 
+class RatingCountDTO(TypedDict):
+    stars: float  # 0.5 to 5
+    count: int  # tiles
+
+
+class RatedGameDTO(TypedDict):
+    game: str  # the tile's primary member, which opens its sheet
+    title: str
+    system_id: str
+    system_name: str
+    stars: float
+    seconds: int  # time played over every version, all time
+    last_played: str | None  # null when never played
+
+
+class RatingSystemDTO(TypedDict):
+    id: str
+    name: str
+    icon_url: str
+    rated: int
+    average: float
+
+
+class RatingsDTO(TypedDict):
+    rated: int  # tiles with a rating
+    average: float | None  # null when nothing is rated
+    counts: list[RatingCountDTO]  # always ten entries, 0.5 to 5 stars
+    top: list[RatedGameDTO]
+    systems: list[RatingSystemDTO]
+    revisit: list[RatedGameDTO]  # four stars or more and not played in the last 90 days
+
+
 class StatsDTO(TypedDict):
     period: str
     totals: StatsTotalsDTO
@@ -295,6 +332,7 @@ class StatsDTO(TypedDict):
     devices: list[DeviceTimeDTO]
     recent: list[SessionDTO]
     library: LibraryDTO
+    ratings: RatingsDTO
 
 
 class ConfigDTO(TypedDict):
@@ -390,6 +428,7 @@ def game_dto(item: GameItem) -> GameDTO:
             for v in item.variants
         ],
         art_url=art_url(item.id, item.cover),
+        rating=item.rating,
     )
 
 
@@ -511,7 +550,33 @@ def library_dto(lib: Library, icons: IconStore) -> LibraryDTO:
     )
 
 
-def stats_dto(s: Stats, library: Library, icons: IconStore) -> StatsDTO:
+def _rated_game(x: RatedItem) -> RatedGameDTO:
+    return RatedGameDTO(
+        game=x.game_id,
+        title=x.title,
+        system_id=x.system_id,
+        system_name=x.system_name,
+        stars=x.stars,
+        seconds=x.seconds,
+        last_played=x.last_played,
+    )
+
+
+def ratings_dto(r: Ratings, icons: IconStore) -> RatingsDTO:
+    return RatingsDTO(
+        rated=r.rated,
+        average=r.average,
+        counts=[RatingCountDTO(stars=(i + 1) / 2, count=n) for i, n in enumerate(r.counts)],
+        top=[_rated_game(x) for x in r.top],
+        systems=[
+            RatingSystemDTO(id=x.id, name=x.name, icon_url=icons.url(x.id), rated=x.rated, average=x.average)
+            for x in r.systems
+        ],
+        revisit=[_rated_game(x) for x in r.revisit],
+    )
+
+
+def stats_dto(s: Stats, library: Library, ratings: Ratings, icons: IconStore) -> StatsDTO:
     return StatsDTO(
         period=s.period,
         totals=StatsTotalsDTO(seconds=s.seconds, sessions=s.sessions, games=s.games),
@@ -532,6 +597,7 @@ def stats_dto(s: Stats, library: Library, icons: IconStore) -> StatsDTO:
             for r in s.recent
         ],
         library=library_dto(library, icons),
+        ratings=ratings_dto(ratings, icons),
     )
 
 

@@ -371,6 +371,7 @@ device_systems(device, system_id, available INT, media_count INT, synced_at, PK(
 device_media(device, game_id → games, media_ref TEXT, abs_path TEXT, present INT,
              synced_at, has_cover INT NULL, PK(device, game_id))   -- server-only columns; has_cover: §8.1
 favorites(game_id PK → games, added_at)
+ratings(game_id PK → games, half_stars INT 1..10, rated_at)   -- §10: a tile's rating, stored on one version
 history(device, started_at, game_id NULL, system_id, media_name, play_time,
         ingested_at, ended_at NULL, PK(device, started_at))  -- one row per session, from media.history
 launches(id PK, device, game_id, requested_at, outcome, detail)   -- Cartridge's own log
@@ -399,6 +400,17 @@ settings(key PK, value, changed_at)             -- what a person chose in the br
   of system ids in ribbon order (§10). A row that is not there means the setting was never
   chosen, and the default applies; the table is empty on a new or upgraded install. A value
   that does not decode, or is not a list of text, counts as not chosen.
+- Migration 7 added `ratings`: the household's rating of a game as a whole number of half stars,
+  1 to 10 (a `CHECK` refuses anything else), and the time it was set; the table is empty on a new
+  or upgraded install. **A rating belongs to the tile (§6.2), not to a version.** It is stored
+  against the version it was set from, keyed by game id because ids are stable across syncs and
+  group keys are not guaranteed to be. Setting a rating removes any rating on the tile's other
+  versions in the same transaction, so a tile never has two, and clearing one by any version
+  clears the tile's. If a regroup later brings two rated versions into one tile, the one set last
+  keeps its rating and the older row is removed (ties go to the later id; `set_grouping` does it
+  in the regroup's own transaction). A game missing from every device keeps its rating, so it is
+  there again when the game is: games are never deleted. Ratings are household-wide, like
+  favorites.
 - `variant_rank` is a member's place among its group's offered members (0 is the primary,
   and `is_primary` mirrors it); NULL means not offered. Migration 2 added the four columns
   and made every existing game a group of its own (`group_key = id`), and so does inserting
@@ -817,6 +829,9 @@ sync, at concurrency 2.
    - The second route whose `PUT` body is an image is `PUT /api/systems/{id}/icon` (§10): the type
      must be `image/*` at the guard, and the route narrows it to PNG or WebP with a 415. Its
      `DELETE` is an ordinary JSON write, and the remote app has neither.
+   - The rating routes (`PUT` and `DELETE /api/games/{id}/rating`, §10) are ordinary JSON writes
+     in the same way: every guard applies unchanged, the remote app has neither route (it answers
+     404 `not_found`), and it shows ratings read-only.
    - No CORS headers are ever sent.
    - **`/healthz`** answers `{"status": "ok"}` (200) or `{"status": "not_ready"}` (503), plus
      `"commit"` on both: the full 40-character SHA on the first line of the `COMMIT` file beside
@@ -834,6 +849,8 @@ sync, at concurrency 2.
    - Cover uploads (§8.4): one shared bucket, burst 10, then 1 every 5 s, answering 429
      `rate_limited` with `Retry-After` and a message that says how long to wait. Removing a
      cover is not limited.
+   - Ratings (§10) have no bucket of their own: a rating is one row, like a favorite, and a
+     slider sends only when the person stops.
    - Settings written from the browser (§10, today the ribbon): one shared bucket, burst 10,
      then 1 every 5 s, answering 429 `rate_limited` with `Retry-After` and a message that says
      how long to wait. It is taken first, before the body is read, so a refused body costs a
@@ -888,6 +905,9 @@ sync, at concurrency 2.
     group offers more than one.
   - A tile is a favorite when any member is, and available on a device when any member is
     (the union of the members' availability).
+  - A rated tile shows its rating as five small stars (filled by halves, with the rating as text
+    for a screen reader) under the title; an unrated one shows nothing extra. The Continue playing
+    cards do not show it.
   - Recently played shows a group once, at its newest entry; its sheet opens on the version
     that was played.
   - At least 3 columns at 412 px with no horizontal scroll; more columns as the width grows.
@@ -1135,6 +1155,51 @@ sync, at concurrency 2.
     an uploaded cover of its own. The sheet and the tile take the returned `art_url` at once.
     Both controls are absent in the remote app (`/api/config` says `mode: remote`) and hidden
     in TV mode, so the D-pad path to Play is unchanged (a file picker isn't a D-pad task).
+- **Ratings** (a rating belongs to the tile, §6.3).
+  - *DTO.* `GameDTO` gains `rating`: the tile's rating as a number of stars (0.5 to 5, in
+    halves), or null when unrated. It is on the list, the random pick and the single-game answer,
+    on both apps, whichever version it was set from.
+  - *Routes* (LAN only, in `WRITE_SPECS`, §9.5). `PUT /api/games/{id}/rating` with
+    `{"stars": 3.5}` rates the tile `{id}` belongs to, from that version. `stars` is a JSON number,
+    0.5 to 5 in steps of 0.5, and the body is exactly that one key; anything else (0, 5.5, 3.25, a
+    string, a boolean, a missing key, another key, a body that is not an object) is a 400
+    `bad_request` whose message names the range. `DELETE /api/games/{id}/rating` takes no body and
+    clears the tile's rating, by any of its versions. An unknown game is a 404 `unknown_game`;
+    clearing when there is none is a 404 `no_rating` ("This game has no rating to clear."). Both
+    answer with the whole single-game shape (`GameDetailDTO`, as the cover routes do), so the sheet
+    and the tile take the new rating at once.
+  - *The sheet's control* sits below Play (so Play keeps the focus and the D-pad path to it is
+    unchanged) and above About: five stars that fill by halves.
+    - By pointer or touch the left half of a star sets the half and the right half the whole; the
+      change is sent at once.
+    - By keyboard and D-pad it is one focus stop with `role="slider"` and `aria-valuetext` such as
+      "3.5 of 5 stars" ("Not rated" with none). Left and Right move by half a star, Home goes to 0.5
+      and End to 5, and the change is sent when the person stops (after 700 ms without a key, or
+      when focus leaves, or the sheet closes), not on every step; Left on an unrated game does
+      nothing. It takes Left and Right only, so Up and Down leave it in TV mode, where it is
+      reachable and larger.
+    - **Clear rating** shows only when the tile has one.
+    - An error shows in the sheet's error line and the stars return to the stored rating. The
+      sheet and the tile take the server's answer; the rating is shown for the tile whichever
+      version is selected, and setting it from another version moves it there.
+    - In the remote app the stars are shown (nothing when unrated) and cannot be changed: no
+      slider, no Clear rating.
+    - The stars are drawn with the page's own CSS (a glyph filled by halves): no icon font, no
+      image, no CDN, and the CSP is unchanged.
+  - *Not changed here:* Surprise me and every filter. Filtering or sorting the grid by rating,
+    per-person ratings, written reviews and importing ratings are out of scope.
+  - *Stats.* `/api/stats` carries a `ratings` block (`RatingsDTO`), like `library` the same for 7d,
+    30d and all and read-only on both apps; it counts tiles by the grid's own definition (a game
+    on no device is not in it):
+    `rated` (tiles with a rating), `average` (in stars to two decimals, null with none), `counts`
+    (always ten `{stars, count}` entries, 0.5 to 5), `top` (up to ten `{game, title, system_id,
+    system_name, stars, seconds, last_played}`, best first, ties broken by time played then title;
+    `game` is the tile's primary member, which opens its sheet), `systems` (per system with a
+    rated tile, most rated first: `id`, `name`, `icon_url`, `rated`, `average`) and `revisit` (up
+    to ten tiles rated four stars or more with no session in the last 90 days, the never played
+    among them, in the same shape, best first, then never played, then longest ago). The sheet's
+    **Ratings** section shows the two figures, the counts as plain bars, and the lists; a game row
+    opens its sheet; with nothing rated it says so.
 - **Surprise me.**
   - A header button picks a random game from the view on screen (system chip, search,
     Favorites, and the "only games for {device}" choice; §7.4) and opens its sheet. It never
@@ -1174,6 +1239,8 @@ sync, at concurrency 2.
       `not_looked_up` (no row yet). They add up to `games`.
     - Disk sizes, genre and decade breakdowns (the filter facets show those), history of how
       the library grew, and export are not part of it.
+  - **Ratings.** Stats ends with a **Ratings** section after Library, from the `ratings` block of
+    the same response (the **Ratings** item above): the whole library, whatever the period.
 - **TV.**
   - A "TV mode" toggle, also turned on by `?tv=1`, adds larger tiles, a visible focus ring,
     and spatial arrow-key navigation (`focus.js`).
@@ -1312,6 +1379,20 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
     `ribbon` event; no body or browser file name logged or used; a clean 507; `test_leaks` with an
     upload present. A browser test changes a system's icon in the editor to a small PNG, sees the
     ribbon chip show it with no reload, and uses the default again.
+  - **Ratings (§6.3, §10):** the migration (an upgraded database gains an empty `ratings`, and the
+    table refuses a value outside 1 to 10); set, change and clear; a second version rated replaces the
+    first on the tile, and clearing by any version clears it; a regroup that joins two rated versions
+    keeps the newer (and a tie keeps one); a game missing from every device and seen again keeps its
+    rating; the stats figures (counts, average, the ten counts, the top list's tie-break, the per-system
+    figures, the revisit list around 90 days and four stars, a game on no device left out, nothing
+    rated); every accepted value and every refusal of `PUT` (0, 5.5, 3.25, a string, a boolean, a missing
+    or extra key, a body that is not an object), an unknown game and clearing nothing; every guard on both
+    routes (the tests that iterate `LAN_WRITE_ROUTES`); `rating` on the list and the single-game answer
+    on both apps, the remote app answering 404 for both writes, and `ratings` the same for every period;
+    and the leak test over every answer. A browser test rates a game three and a half stars with the
+    pointer and sees the tile show it, changes it with the keyboard (two presses, one request), clears
+    it, and sees the Ratings section follow each step; another shows an error and the stars returning;
+    another reaches the control with a D-pad and leaves it.
   - **Played filter (§10):** `played=yes` and `played=no` partition a system's tiles, each combines with
     `favorites`, `q`, a device, `show_unavailable` and `pinned`, a two-version tile with one played
     version is played, totals and paging count tiles, the pick honors it, a bad value is a 400 on
@@ -1506,7 +1587,7 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
 - ScreenScraper or any other credentialed scraper **inside Cartridge**. Scraping is the
   owner's step on the share (§8, §14 README); Cartridge only reads the result.
 - Writing to the share.
-- Per-person profiles; favorites and history are household-wide.
+- Per-person profiles; favorites, ratings and history are household-wide.
 - MQTT and Home Assistant publishing (D5). The optional pre-launch hook (§7.3) is the one
   outbound call; more than one hook per device, custom headers or templates, post-launch or
   on-stop hooks, and retries are out of scope.

@@ -35,6 +35,7 @@ Zaparoo Core, shows it as a cover-art grid, and launches games on a chosen devic
 - `sim/hook_receiver.py`: a local pre-launch hook receiver for `cartridge simulate --pre-launch-hook`.
 - `static/`: browser UI (plain ES modules, no build step; `dom.js` DOM helpers, `clipboard.js` pasted and clipboard images, `sheet.js` launch sheet, `stats.js` the Stats sheet, `continue.js` the Continue playing row) and the bundled font.
 - `static/ribbon.js`: the ribbon editor (LAN app only; opened by the `edit-ribbon` event, one `ribbonRow` function per row).
+- `static/stars.js`: star ratings drawn with CSS (`starRow`, `ratingBadge`) and their text (`starsText`, `starsLabel`).
 - `logsafe.py`, `tasks.py`, `ratelimit.py`, `feedback.py`: synced from mcp-server-shared, never edited
   (`feedback.py` is carried unregistered: nothing uses it).
 

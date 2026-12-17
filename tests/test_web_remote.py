@@ -288,3 +288,20 @@ async def test_remote_takes_the_played_filter_like_the_lan_app(
     bad = await remote.get("/api/games", params={"played": "maybe"}, headers=jwt_header())
     assert bad.status_code == 400 and bad.json()["code"] == "bad_request"
     assert (await remote.get("/api/games", params={"played": "yes"})).status_code == 403  # behind Access as ever
+
+
+async def test_remote_shows_ratings_and_cannot_change_them(
+    core: Core, lan: httpx.AsyncClient, remote: httpx.AsyncClient
+) -> None:
+    assert core.catalog.set_rating(SONIC, 4.5)
+    game = (await remote.get(f"/api/games/{SONIC}", headers=jwt_header())).json()
+    assert game["rating"] == 4.5 and game == (await lan.get(f"/api/games/{SONIC}")).json()
+    listed = (await remote.get("/api/games", params={"limit": 500}, headers=jwt_header())).json()["games"]
+    assert {g["id"]: g["rating"] for g in listed}[SONIC] == 4.5
+    stats = (await remote.get("/api/stats", params={"period": "all"}, headers=jwt_header())).json()["ratings"]
+    assert stats["rated"] == 1 and stats["average"] == 4.5 and stats["top"][0]["game"] == SONIC
+    headers = {**jwt_header(), "Content-Type": "application/json", "X-Cartridge": "1"}
+    for method in ("PUT", "DELETE"):
+        r = await remote.request(method, f"/api/games/{SONIC}/rating", content=b'{"stars": 1}', headers=headers)
+        assert r.status_code in (404, 405)
+    assert (await remote.get(f"/api/games/{SONIC}", headers=jwt_header())).json()["rating"] == 4.5

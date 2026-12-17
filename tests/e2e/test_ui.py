@@ -1307,4 +1307,118 @@ def test_change_a_system_icon_and_go_back_to_the_default(ribbon_server: str, ope
     expect(chip_icon).to_have_attribute("src", "/static/icons/snes.svg")
     expect(row.locator("img.sys-icon")).to_have_attribute("src", "/static/icons/snes.svg")
     expect(default_button).to_have_count(0)
+
+
+# -- ratings (spec 10) ----------------------------------------------------------------------------
+
+
+def ratings_section(page: Page) -> Locator:
+    return page.locator("#stats-sheet .stats-block", has=page.get_by_role("heading", name="Ratings", exact=True))
+
+
+def stats_after(page: Page, check: Callable[[Locator], None]) -> None:
+    """Opens Stats over the open game sheet, runs ``check`` on its Ratings section, and closes it again."""
+    page.locator("#game-sheet [data-close]").click()
+    page.locator("#stats-open").click()
+    check(ratings_section(page))
+    page.keyboard.press("Escape")
+    expect(page.locator("#stats-sheet")).not_to_be_visible()
+
+
+def one_game_rated_three_and_a_half(section: Locator) -> None:
+    expect(section.locator(".figure", has_text="rated").locator(".figure-value")).to_have_text("1")
+    expect(section.locator(".figure", has_text="average").locator(".figure-value")).to_have_text("3.5")
+    expect(section.locator("ol .stat-row", has_text="Sonic the Hedgehog")).to_contain_text("3.5 stars")
+
+
+def test_rate_a_game_with_the_pointer_then_the_keyboard_then_clear_it(fresh_server: str, open_page: OpenPage) -> None:
+    page = open_page(fresh_server)
+    sonic = page.locator(".tile", has_text="Sonic the Hedgehog").first
+    expect(sonic.locator(".tile-rating")).to_have_count(0)  # an unrated game shows nothing extra
+    puts: list[str] = []
+    page.on("request", lambda r: puts.append(r.post_data or "") if r.method == "PUT" and "/rating" in r.url else None)
+
+    open_game(page, "Sonic the Hedgehog")
+    slider = page.locator("#rating-stars")
+    expect(slider).to_have_attribute("role", "slider")
+    expect(slider).to_have_attribute("aria-valuetext", "Not rated")
+    expect(page.locator("#rating-clear")).to_be_hidden()
+
+    # The left half of the fourth star is three and a half stars; the right half would be four.
+    box = slider.locator(".stars").bounding_box()
+    assert box is not None
+    slider.locator(".stars").click(position={"x": box["width"] * 0.65, "y": box["height"] / 2})
+    expect(slider).to_have_attribute("aria-valuetext", "3.5 of 5 stars")
+    expect(sonic.locator(".tile-rating")).to_have_attribute("aria-label", "Rated 3.5 of 5 stars")  # no reload
+    expect(page.locator("#rating-clear")).to_be_visible()
+    assert [json.loads(p) for p in puts] == [{"stars": 3.5}]
+    stats_after(page, one_game_rated_three_and_a_half)
+
+    # The keyboard: one stop, half a star a press, sent once the person stops.
+    open_game(page, "Sonic the Hedgehog")
+    expect(slider).to_have_attribute("aria-valuetext", "3.5 of 5 stars")  # the stored rating, after a reopen
+    slider.focus()
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("ArrowRight")
+    expect(slider).to_have_attribute("aria-valuetext", "4.5 of 5 stars")
+    expect(sonic.locator(".tile-rating")).to_have_attribute("aria-label", "Rated 4.5 of 5 stars")
+    assert [json.loads(p) for p in puts] == [{"stars": 3.5}, {"stars": 4.5}]  # two presses, one request
+    page.keyboard.press("Home")
+    expect(slider).to_have_attribute("aria-valuetext", "0.5 of 5 stars")
+    page.keyboard.press("End")
+    expect(sonic.locator(".tile-rating")).to_have_attribute("aria-label", "Rated 5 of 5 stars")
+    assert [json.loads(p) for p in puts][-1] == {"stars": 5}
+    stats_after(
+        page, lambda s: expect(s.locator("ol .stat-row", has_text="Sonic the Hedgehog")).to_contain_text("5 stars")
+    )
+
+    # Clear it.
+    open_game(page, "Sonic the Hedgehog")
+    page.locator("#rating-clear").click()
+    expect(page.locator("#rating-clear")).to_be_hidden()
+    expect(slider).to_have_attribute("aria-valuetext", "Not rated")
+    expect(sonic.locator(".tile-rating")).to_have_count(0)
+    stats_after(page, lambda s: expect(s).to_contain_text("Nothing is rated yet"))
+    no_console_problems(page)
+
+
+def test_a_refused_rating_shows_in_the_sheet_and_the_stars_return(fresh_server: str, open_page: OpenPage) -> None:
+    page = open_page(fresh_server)
+    page.route(
+        "**/rating",
+        lambda route: route.fulfill(
+            status=400,
+            content_type="application/json",
+            body=json.dumps({"code": "bad_request", "message": "stars must be a number from 0.5 to 5."}),
+        ),
+    )
+    open_game(page, "Sonic the Hedgehog")
+    slider = page.locator("#rating-stars")
+    box = slider.locator(".stars").bounding_box()
+    assert box is not None
+    slider.locator(".stars").click(position={"x": box["width"] * 0.9, "y": box["height"] / 2})
+    expect(page.locator("#sheet-error")).to_contain_text("0.5 to 5")
+    expect(slider).to_have_attribute("aria-valuetext", "Not rated")
+    expect(page.locator(".tile", has_text="Sonic the Hedgehog").locator(".tile-rating")).to_have_count(0)
+    no_console_problems(
+        page, allowed=("Failed to load resource: the server responded with a status of 400 (Bad Request)",)
+    )
+
+
+def test_the_rating_control_is_a_d_pad_stop_below_play(fresh_server: str, open_page: OpenPage) -> None:
+    page = open_page(fresh_server + "/?tv=1", 1920, 1080)
+    expect(tiles(page).first).to_be_visible()
+    pick_device(page, "Family Room")
+    open_game(page, "Sonic the Hedgehog")
+    expect(page.locator("#play")).to_be_focused()  # the control does not sit between the D-pad and Play
+    page.keyboard.press("ArrowDown")
+    expect(page.locator("#rating-stars")).to_be_focused()
+    page.keyboard.press("ArrowRight")  # the slider takes Left and Right: focus stays
+    expect(page.locator("#rating-stars")).to_be_focused()
+    expect(page.locator("#rating-stars")).to_have_attribute("aria-valuetext", "0.5 of 5 stars")
+    page.keyboard.press("ArrowUp")  # and Up leaves it
+    expect(page.locator("#play")).to_be_focused()
+    expect(page.locator(".tile", has_text="Sonic the Hedgehog").locator(".tile-rating")).to_have_attribute(
+        "aria-label", "Rated 0.5 of 5 stars"
+    )  # the pending change was sent when focus left
     no_console_problems(page)

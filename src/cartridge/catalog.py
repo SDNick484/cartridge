@@ -42,6 +42,7 @@ from cartridge.db import (
     LibraryDeviceCount,
     LibrarySystemCount,
     PlayedTile,
+    RatedTile,
 )
 from cartridge.events import EventHub
 from cartridge.ids import game_id
@@ -59,6 +60,10 @@ STATS_TOP = 10  # rows in each top list
 STATS_SYSTEMS = 50
 STATS_RECENT = 10  # last sessions
 CONTINUE_LIMIT = 8  # tiles in the Continue playing row
+RATINGS_TOP = 10  # rows in the top rated list
+RATINGS_REVISIT = 10  # rows in the "go back to" list
+REVISIT_MIN_HALF_STARS = 8  # four stars
+REVISIT_DAYS = 90  # not played for this long
 PLAY_RECENT = 5  # sessions listed in a game's own play history
 SYNC_NOW_BURST = 1
 SYNC_NOW_REFILL_PER_SECOND = 1 / 60
@@ -207,6 +212,37 @@ class Library:
 
 
 @dataclass(frozen=True)
+class RatedItem:
+    game_id: str  # the tile's primary member, which opens its sheet
+    title: str
+    system_id: str
+    system_name: str
+    stars: float
+    seconds: int
+    last_played: str | None
+
+
+@dataclass(frozen=True)
+class RatingSystem:
+    id: str
+    name: str
+    rated: int
+    average: float
+
+
+@dataclass(frozen=True)
+class Ratings:
+    """The household's ratings (spec 10): independent of any period, built only from what is stored."""
+
+    rated: int  # tiles with a rating
+    average: float | None  # in stars; None when nothing is rated
+    counts: list[int]  # tiles at 0.5, 1, ... 5 stars: always ten entries
+    top: list[RatedItem]
+    systems: list[RatingSystem]
+    revisit: list[RatedItem]  # rated four stars or more and not played in the last REVISIT_DAYS days
+
+
+@dataclass(frozen=True)
 class PlayDevice:
     name: str
     label: str
@@ -294,6 +330,7 @@ class GameItem:
     availability: dict[str, Availability]
     variants: list[VariantItem]
     cover: str | None = None  # the uploaded cover the tile (the primary) shows, as VariantItem.cover
+    rating: float | None = None  # stars, from 0.5 in halves: the tile's, whichever version it was set from
 
 
 @dataclass(frozen=True)
@@ -645,6 +682,36 @@ class Catalog:
             LibraryCovers(covers.uploaded, covers.found, covers.generated, covers.not_looked_up),
         )
 
+    # -- ratings (spec 10) ---------------------------------------------------------------------------
+
+    def ratings(self) -> Ratings:
+        """What has been rated: how many, the average, the spread, the best, and what to go back to. No period,
+        no device call."""
+        counts = self.db.rating_counts()
+        spread = [counts.get(half, 0) for half in range(1, 11)]
+        rated = sum(spread)
+
+        def item(t: RatedTile) -> RatedItem:
+            return RatedItem(t.game_id, t.title, t.system_id, t.system_name, t.half_stars / 2, t.seconds, t.last_played)
+
+        cutoff = (self._now() - timedelta(days=REVISIT_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")
+        return Ratings(
+            rated,
+            round(sum(h * n for h, n in zip(range(1, 11), spread, strict=True)) / 2 / rated, 2) if rated else None,
+            spread,
+            [item(t) for t in self.db.rated_tiles(min_half_stars=1, not_played_since=None, limit=RATINGS_TOP)],
+            [
+                RatingSystem(x.id, x.name, x.rated, round(x.half_stars / 2 / x.rated, 2))
+                for x in self.db.rating_by_system()
+            ],
+            [
+                item(t)
+                for t in self.db.rated_tiles(
+                    min_half_stars=REVISIT_MIN_HALF_STARS, not_played_since=cutoff, limit=RATINGS_REVISIT
+                )
+            ],
+        )
+
     def continue_playing(self, limit: int = CONTINUE_LIMIT) -> list[PlayedItem]:
         """The last distinct games played, most recent first: only tiles that can be opened and are on some device."""
         return [self._played(t) for t in self.db.played_tiles(None, "recent", limit, continuing=True)]
@@ -730,6 +797,7 @@ class Catalog:
         ids = [r.id for r in rows] + [m.id for ms in members.values() for m in ms]
         presence = self.db.presence(ids)
         favorites = self.db.favorite_ids(ids)
+        ratings = self.db.group_ratings([r.group_key for r in rows])
         devices = self._target_devices()
         uploads: dict[str, list[ArtRow]] = {}  # group key -> its uploaded covers, the primary's first (spec 8.4)
         for key, upload in self.db.group_uploads([r.group_key for r in rows]):
@@ -769,6 +837,7 @@ class Catalog:
                     {d: _union([v.availability[d] for v in variants]) for d in devices},
                     variants,
                     cover(r)[0],
+                    None if r.group_key not in ratings else ratings[r.group_key] / 2,
                 )
             )
         return items
@@ -910,6 +979,18 @@ class Catalog:
             return False
         self.db.set_favorite(game_id, on, self._stamp())
         return True
+
+    def set_rating(self, game_id: str, stars: float) -> bool:
+        """Rate the tile ``game_id`` belongs to, from that version (``stars`` is 0.5 to 5 in halves, checked by the
+        caller); False for a game that isn't in the catalog."""
+        if self.db.game(game_id) is None:
+            return False
+        self.db.set_rating(game_id, round(stars * 2), self._stamp())
+        return True
+
+    def clear_rating(self, game_id: str) -> bool:
+        """Remove the rating of the tile ``game_id`` belongs to; False when it has none (or no such game)."""
+        return self.db.clear_rating(game_id)
 
     def last_launched(self, device: str) -> LastLaunched | None:
         launch = self.db.last_ok_launch(device)

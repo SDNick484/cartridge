@@ -6,6 +6,7 @@ import { getJSON } from "./api.js";
 import { clear, el, openSheet } from "./dom.js";
 import { deviceByName } from "./devices.js";
 import { showSystem } from "./grid.js";
+import { starsLabel } from "./stars.js";
 
 const PERIODS = [
   ["7d", "7 days"],
@@ -88,7 +89,10 @@ function render(stats) {
   clear(ui.body);
   const { totals } = stats;
   if (totals.sessions === 0) {
-    ui.body.append(el("p", { class: "muted", text: "Nothing has been played in this period." }), librarySection(stats.library));
+    ui.body.append(el("p", { class: "muted", text: "Nothing has been played in this period." }),
+      librarySection(stats.library),
+      ratingsSection(stats.ratings),
+    );
     return;
   }
   ui.body.append(
@@ -102,6 +106,7 @@ function render(stats) {
     slices("Time by device", stats.devices, (d) => d.label),
     sessions(stats.recent),
     librarySection(stats.library),
+    ratingsSection(stats.ratings),
   );
 }
 
@@ -271,5 +276,67 @@ function librarySection(library) {
     el("h4", { text: "By device" }),
     el("ul", { class: "stat-list" }, library.devices.map(deviceRow)),
     el("p", { class: "muted", text: coversText(library.covers) }),
+  );
+}
+
+// -- the Ratings section (spec 10): what the household rated, whatever the period -------------------
+
+/** An average to at most two decimals: 4.5, 4.17. */
+const averageText = (average) => String(Number(average.toFixed(2)));
+
+/** Tiles at each half star as plain bars, the best first. */
+function spread(counts) {
+  const max = Math.max(0, ...counts.map((c) => c.count));
+  return el(
+    "ul",
+    { class: "stat-list" },
+    [...counts].reverse().map((c) => row({ title: starsLabel(c.stars), value: String(c.count), share: c.count > 0 ? bar(c.count, max) : bar(0, 0) })),
+  );
+}
+
+/** A rated game opens its sheet; `sub` says what else about it is worth seeing here. */
+function ratedRow(game, sub) {
+  return row({ game: game.game, version: game.game, title: game.title, value: starsLabel(game.stars), sub });
+}
+
+function ratingsSection(ratings) {
+  if (ratings.rated === 0) {
+    return block(
+      "Ratings",
+      el("p", { class: "muted", text: "Nothing is rated yet. Rate a game from its sheet to see it here." }),
+    );
+  }
+  const played = (g) => (g.seconds > 0 ? `${duration(g.seconds)} played` : "not played");
+  return block(
+    "Ratings",
+    el("p", { class: "muted", text: "All of it, whatever the period above." }),
+    el(
+      "div",
+      { class: "figures" },
+      figure(ratings.rated, ratings.rated === 1 ? "game rated" : "games rated"),
+      figure(averageText(ratings.average), "average, of 5 stars"),
+    ),
+    el("h4", { text: "How they are rated" }),
+    spread(ratings.counts),
+    el("h4", { text: "Top rated" }),
+    el("ol", { class: "stat-list" }, ratings.top.map((g) => ratedRow(g, `${g.system_name}, ${played(g)}`))),
+    el("h4", { text: "By system" }),
+    el(
+      "ul",
+      { class: "stat-list" },
+      ratings.systems.map((s) =>
+        row({ title: s.name, value: `${averageText(s.average)} average`, sub: `${s.rated} rated` }),
+      ),
+    ),
+    el("h4", { text: "Rated four stars or more and not played in 90 days" }),
+    ratings.revisit.length === 0
+      ? el("p", { class: "muted", text: "Nothing to go back to: every game you rated highly has been played lately." })
+      : el(
+          "ul",
+          { class: "stat-list" },
+          ratings.revisit.map((g) =>
+            ratedRow(g, g.last_played ? `${g.system_name}, last played ${when(g.last_played)}` : `${g.system_name}, never played`),
+          ),
+        ),
   );
 }

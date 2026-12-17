@@ -4,12 +4,13 @@
 // gives it; `selectedId` is the version Play, the star, the art and the device list act on. A group with one
 // version shows no picker. Each section of the sheet is drawn by its own render function below.
 
-import { ApiFailure, del, getJSON, newRequestId, postJSON, putImage } from "./api.js";
+import { ApiFailure, del, getJSON, newRequestId, postJSON, putImage, putJSON } from "./api.js";
 import { bus, confirmSheet, el, emit, openSheet, toast } from "./dom.js";
 import { canReadClipboardImage, imageFromPaste, readClipboardImage } from "./clipboard.js";
 import { deviceByName, getSelected, stateText } from "./devices.js";
 import { REASONS, surprise } from "./grid.js";
 import { duration } from "./stats.js";
+import { STAR_COUNT, paintStars, starRow, starsText } from "./stars.js";
 
 const ui = {};
 let remote = false;
@@ -18,6 +19,9 @@ let selectedId = null;
 let busy = false;
 let favoriteChanged = false;
 let uploading = false;
+let ratingDraft = null; // the stars a person is choosing and has not sent yet; null when nothing is pending
+let ratingTimer = null;
+let ratingSaving = false;
 let edits = 0; // counts the changes made from this sheet, so an older read never replaces a newer answer
 // The About section's answers for this sheet, by version id: an answer, or "loading" while it is being asked for.
 let abouts = new Map();
@@ -39,7 +43,9 @@ export function initSheet(elements, { isRemote }) {
     ui.coverPaste.addEventListener("click", pasteCoverButton);
     document.addEventListener("paste", onPaste);
   }
+  initRating();
   ui.dialog.addEventListener("close", () => {
+    commitRating(); // a change still waiting for the person to stop is sent, not lost
     current = null;
     selectedId = null;
     abouts = new Map();
@@ -133,6 +139,7 @@ function render() {
   renderActions(game, version);
   renderCover(version);
   renderAbout(version);
+  renderRating(game);
 }
 
 function renderArt(version) {
@@ -540,4 +547,138 @@ async function pasteCoverButton() {
     return;
   }
   receivePasted(image);
+}
+
+// -- rating -------------------------------------------------------------------------------------
+
+const RATING_DELAY_MS = 700; // a keyboard change is sent once the person stops pressing, not on every step
+
+/**
+ * The rating control (spec 10): five stars that fill by halves. A pointer or a tap on the left half of a star sets
+ * the half, on the right half the whole. For the keyboard and the D-pad it is one focus stop that behaves as a slider:
+ * left and right move by half a star, Home and End go to the ends, and the change is sent when the person stops. In
+ * the remote app the stars are shown and cannot be changed. It sits below Play, so in TV mode nothing is between the
+ * D-pad and Play, and Up and Down are left alone so the D-pad can leave it.
+ */
+function initRating() {
+  ui.rating = document.getElementById("sheet-rating");
+  ui.ratingStars = document.getElementById("rating-stars");
+  ui.ratingClear = document.getElementById("rating-clear");
+  ui.ratingFace = starRow(0);
+  ui.ratingStars.append(ui.ratingFace);
+  if (remote) {
+    ui.ratingStars.setAttribute("role", "img");
+    return;
+  }
+  ui.ratingStars.setAttribute("role", "slider");
+  ui.ratingStars.setAttribute("tabindex", "0");
+  ui.ratingStars.setAttribute("aria-label", "Rating");
+  ui.ratingStars.setAttribute("aria-valuemin", "0");
+  ui.ratingStars.setAttribute("aria-valuemax", String(STAR_COUNT));
+  ui.ratingStars.addEventListener("click", onRatingClick);
+  ui.ratingStars.addEventListener("keydown", onRatingKey);
+  ui.ratingStars.addEventListener("blur", commitRating);
+  ui.ratingClear.addEventListener("click", clearRating);
+}
+
+function renderRating(game) {
+  const stored = game.rating ?? null;
+  const shown = ratingDraft ?? stored ?? 0;
+  ui.rating.hidden = remote && stored === null;
+  paintStars(ui.ratingFace, shown);
+  if (remote) {
+    ui.ratingStars.setAttribute("aria-label", stored === null ? "" : `Rated ${starsText(stored)}`);
+    ui.ratingClear.hidden = true;
+    return;
+  }
+  ui.ratingStars.setAttribute("aria-valuenow", String(shown));
+  ui.ratingStars.setAttribute("aria-valuetext", starsText(shown));
+  ui.ratingStars.setAttribute("aria-disabled", String(ratingSaving));
+  ui.ratingClear.hidden = stored === null;
+  ui.ratingClear.disabled = ratingSaving;
+}
+
+/** A tap or click: the half of the star it landed on, from where it is across the row of five (beside it: nothing). */
+function onRatingClick(event) {
+  const box = ui.ratingFace.getBoundingClientRect();
+  if (!current || ratingSaving || box.width === 0 || event.clientX < box.left || event.clientX > box.right) return;
+  const halves = Math.ceil(((event.clientX - box.left) / box.width) * STAR_COUNT * 2);
+  clearTimeout(ratingTimer);
+  saveRating(Math.min(STAR_COUNT * 2, Math.max(1, halves)) / 2);
+}
+
+function onRatingKey(event) {
+  if (!current || ratingSaving || event.altKey || event.ctrlKey || event.metaKey) return;
+  const base = ratingDraft ?? current.rating ?? 0;
+  let next;
+  if (event.key === "ArrowRight") next = Math.min(STAR_COUNT, base + 0.5);
+  else if (event.key === "ArrowLeft") next = Math.max(0.5, base - 0.5);
+  else if (event.key === "Home") next = 0.5;
+  else if (event.key === "End") next = STAR_COUNT;
+  else return;
+  event.preventDefault(); // the TV navigation's own arrows stand down for a key the slider took
+  if (base === 0 && event.key === "ArrowLeft") return; // nothing is below an unrated game; Clear rating is the way back
+  ratingDraft = next;
+  renderRating(current);
+  clearTimeout(ratingTimer);
+  ratingTimer = setTimeout(commitRating, RATING_DELAY_MS);
+}
+
+/** Sends the stars a person chose with the keyboard, now. A no-op when nothing is pending. */
+function commitRating() {
+  clearTimeout(ratingTimer);
+  if (ratingDraft === null || ratingSaving) return;
+  saveRating(ratingDraft);
+}
+
+/** Rates the game from the selected version; a rating belongs to the game, so the answer is the whole game. */
+async function saveRating(stars) {
+  const game = current;
+  if (!game) return;
+  if (stars === game.rating) {
+    ratingDraft = null;
+    renderRating(game);
+    return;
+  }
+  const version = selectedVersion();
+  ratingSaving = true;
+  ratingDraft = stars;
+  setError("");
+  renderRating(game);
+  try {
+    ratingChanged(game, await putJSON(`/api/games/${encodeURIComponent(version.id)}/rating`, { stars }));
+  } catch (error) {
+    setError(error instanceof ApiFailure ? error.message : "That didn't work; try again.");
+  } finally {
+    ratingSaving = false;
+    ratingDraft = null; // a failed save shows the stored rating again
+    if (current) renderRating(current);
+  }
+}
+
+async function clearRating() {
+  const game = current;
+  if (!game || ratingSaving || game.rating == null) return;
+  const version = selectedVersion();
+  ratingSaving = true;
+  setError("");
+  renderRating(game);
+  try {
+    ratingChanged(game, await del(`/api/games/${encodeURIComponent(version.id)}/rating`));
+  } catch (error) {
+    setError(error instanceof ApiFailure ? error.message : "That didn't work; try again.");
+  } finally {
+    ratingSaving = false;
+    if (current) renderRating(current);
+  }
+}
+
+/** The server's answer to a rating change is the whole game: the sheet takes it, and the grid's tile is told. */
+function ratingChanged(game, fresh) {
+  if (current && current.id === game.id && fresh) {
+    edits += 1;
+    current = fresh;
+    if (!versionsOf(fresh).some((v) => v.id === selectedId)) selectedId = fresh.id;
+  }
+  if (fresh) emit("rating-changed", fresh);
 }

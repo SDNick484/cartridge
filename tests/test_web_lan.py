@@ -365,6 +365,7 @@ async def test_games_api(lan: httpx.AsyncClient) -> None:
         "devices",
         "variants",
         "art_url",
+        "rating",
     }
     avail = by_title["Family Only Quest"]["devices"]
     assert avail["family-room"] == {"available": True, "reason": None}
@@ -604,7 +605,9 @@ def test_write_route_table() -> None:
     assert ("DELETE", "/api/ribbon") in LAN_WRITE_ROUTES
     assert ("PUT", "/api/systems/{id}/icon") in LAN_WRITE_ROUTES
     assert ("DELETE", "/api/systems/{id}/icon") in LAN_WRITE_ROUTES
-    assert len(LAN_WRITE_ROUTES) == 11
+    assert ("PUT", "/api/games/{id}/rating") in LAN_WRITE_ROUTES
+    assert ("DELETE", "/api/games/{id}/rating") in LAN_WRITE_ROUTES
+    assert len(LAN_WRITE_ROUTES) == 13
 
 
 # -- art ------------------------------------------------------------------------------------------
@@ -956,6 +959,7 @@ async def test_stats_over_each_period(lan: httpx.AsyncClient, core: Core) -> Non
         "devices",
         "recent",
         "library",
+        "ratings",
     }
     assert everything["period"] == "all"
     assert everything["totals"] == {"seconds": 2700 + 600 + 1500 + 300 + 1200, "sessions": 5, "games": 3}
@@ -1555,3 +1559,133 @@ async def test_a_bad_played_value_is_a_400(lan: httpx.AsyncClient, value: str) -
         r = await lan.get(path, params={"played": value})
         assert r.status_code == 400 and r.json()["code"] == "bad_request", (path, value)
         assert set(r.json()) == {"code", "message"}
+
+
+# -- ratings (spec 9.5, 10) -----------------------------------------------------------------------
+
+
+def rate(lan: httpx.AsyncClient, game: str, body: Any) -> Any:
+    return lan.put(f"/api/games/{game}/rating", content=json.dumps(body), headers=W)
+
+
+@pytest.mark.parametrize("stars", [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 3.0, 5.0])
+async def test_every_accepted_rating(lan: httpx.AsyncClient, stars: float) -> None:
+    r = await rate(lan, METROID_EUROPE, {"stars": stars})  # from the second version: the tile is rated
+    assert r.status_code == 200
+    game = r.json()
+    assert game["id"] == METROID and game["rating"] == stars and "play" in game  # the whole single-game shape
+    assert (await lan.get(f"/api/games/{METROID}")).json() == game
+    listed = next(g for g in (await lan.get("/api/games", params={"q": "metroid"})).json()["games"])
+    assert listed["rating"] == stars
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"stars": 0},
+        {"stars": 5.5},
+        {"stars": 6},
+        {"stars": -1},
+        {"stars": 3.25},
+        {"stars": 0.4},
+        {"stars": "3.5"},
+        {"stars": True},
+        {"stars": None},
+        {"stars": [3]},
+        {"stars": 1e400},
+        {},
+        {"rating": 3.5},
+        {"stars": 3.5, "extra": 1},
+        [3.5],
+        3.5,
+    ],
+    ids=repr,
+)
+async def test_refused_ratings_are_a_400_naming_the_range(lan: httpx.AsyncClient, body: Any) -> None:
+    r = await lan.put(f"/api/games/{SONIC}/rating", content=json.dumps(body).replace("Infinity", "1e999"), headers=W)
+    assert r.status_code == 400 and r.json()["code"] == "bad_request" and set(r.json()) == {"code", "message"}
+    assert "0.5 to 5" in r.json()["message"] or "exactly" in r.json()["message"] or "object" in r.json()["message"]
+    assert (await lan.get(f"/api/games/{SONIC}")).json()["rating"] is None  # nothing was stored
+
+
+async def test_a_rating_that_is_not_json_is_refused(lan: httpx.AsyncClient) -> None:
+    r = await lan.put(f"/api/games/{SONIC}/rating", content=b"stars=3", headers=W)
+    assert r.status_code == 400 and r.json()["code"] == "bad_request"
+
+
+async def test_unknown_game_and_clearing_nothing(lan: httpx.AsyncClient) -> None:
+    for gid in ("x", "0" * 40, game_id("SNES", "Nothing (USA).sfc")):
+        r = await rate(lan, gid, {"stars": 3})
+        assert r.status_code == 404 and r.json()["code"] == "unknown_game", gid
+        r = await lan.request("DELETE", f"/api/games/{gid}/rating", content=b"{}", headers=W)
+        assert r.status_code == 404 and r.json()["code"] == "unknown_game", gid
+    r = await lan.request("DELETE", f"/api/games/{SONIC}/rating", content=b"{}", headers=W)
+    assert r.status_code == 404 and r.json()["code"] == "no_rating"
+    assert "no rating" in r.json()["message"]
+
+
+async def test_rate_change_and_clear_a_tile(lan: httpx.AsyncClient, core: Core) -> None:
+    assert (await rate(lan, METROID, {"stars": 2})).json()["rating"] == 2
+    again = (await rate(lan, METROID_EUROPE, {"stars": 4.5})).json()  # the other version replaces it
+    assert again["rating"] == 4.5
+    assert core.db._conn.execute("SELECT game_id FROM ratings").fetchall()[0][0] == METROID_EUROPE
+    assert len(core.db._conn.execute("SELECT game_id FROM ratings").fetchall()) == 1
+    cleared = await lan.request("DELETE", f"/api/games/{METROID}/rating", content=b"{}", headers=W)  # any version
+    assert cleared.status_code == 200 and cleared.json()["rating"] is None and cleared.json()["id"] == METROID
+    assert core.db._conn.execute("SELECT COUNT(*) FROM ratings").fetchone()[0] == 0
+
+
+async def test_clearing_takes_no_body(lan: httpx.AsyncClient) -> None:
+    await rate(lan, SONIC, {"stars": 3})
+    r = await lan.request("DELETE", f"/api/games/{SONIC}/rating", content=b'{"stars": 3}', headers=W)
+    assert r.status_code == 400
+    assert (await lan.get(f"/api/games/{SONIC}")).json()["rating"] == 3
+
+
+async def test_rating_changes_nothing_else(lan: httpx.AsyncClient, sim: Simulation) -> None:
+    calls = [list(d.fake.methods) for d in sim.devices]
+    before = (await lan.get("/api/games", params={"limit": 500})).json()["games"]
+    await rate(lan, SONIC, {"stars": 5})
+    after = (await lan.get("/api/games", params={"limit": 500})).json()["games"]
+    assert [{**g, "rating": None} for g in after] == [{**g, "rating": None} for g in before]  # nothing but the rating
+    assert [list(d.fake.methods) for d in sim.devices] == calls
+    assert (await lan.get("/api/games/random")).status_code == 200  # Surprise me is unchanged
+
+
+async def test_stats_ratings_block_is_the_same_for_every_period(lan: httpx.AsyncClient) -> None:
+    await rate(lan, SONIC, {"stars": 5})
+    await rate(lan, METROID_EUROPE, {"stars": 4})
+    await rate(lan, FAMILY_ONLY, {"stars": 3.5})
+    blocks = [(await lan.get("/api/stats", params={"period": p})).json()["ratings"] for p in ("7d", "30d", "all")]
+    assert blocks[0] == blocks[1] == blocks[2]
+    ratings = blocks[0]
+    assert set(ratings) == {"rated", "average", "counts", "top", "systems", "revisit"}
+    assert ratings["rated"] == 3 and ratings["average"] == round((5 + 4 + 3.5) / 3, 2)
+    assert [c["stars"] for c in ratings["counts"]] == [0.5 * n for n in range(1, 11)]
+    assert {c["stars"]: c["count"] for c in ratings["counts"] if c["count"]} == {5: 1, 4: 1, 3.5: 1}
+    assert sum(c["count"] for c in ratings["counts"]) == ratings["rated"]
+    assert [(g["title"], g["stars"]) for g in ratings["top"]] == [
+        ("Sonic the Hedgehog", 5),
+        ("Super Metroid", 4),
+        ("Family Only Quest", 3.5),
+    ]
+    assert all(
+        set(g) == {"game", "title", "system_id", "system_name", "stars", "seconds", "last_played"}
+        for g in ratings["top"] + ratings["revisit"]
+    )
+    assert ratings["top"][1]["game"] == METROID  # the tile opens by its primary member
+    assert all(set(s) == {"id", "name", "icon_url", "rated", "average"} for s in ratings["systems"])
+    assert {s["id"]: (s["rated"], s["average"]) for s in ratings["systems"]} == {
+        "Genesis": (1, 5),
+        "SNES": (1, 4),
+        "NES": (1, 3.5),
+    }
+    # Whether the simulated sessions (November 2026) are within 90 days depends on the clock: only these can be listed.
+    assert {g["title"] for g in ratings["revisit"]} <= {"Sonic the Hedgehog", "Super Metroid"}
+
+
+async def test_stats_ratings_with_nothing_rated(lan: httpx.AsyncClient) -> None:
+    ratings = (await lan.get("/api/stats")).json()["ratings"]
+    assert ratings["rated"] == 0 and ratings["average"] is None and ratings["top"] == []
+    assert len(ratings["counts"]) == 10 and not any(c["count"] for c in ratings["counts"])
+    assert ratings["systems"] == [] and ratings["revisit"] == []
