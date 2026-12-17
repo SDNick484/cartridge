@@ -367,7 +367,7 @@ sync_runs(id PK, device, started_at, finished_at, status, seen, added, missing, 
 - **Games are never deleted.** A game not seen on a device in the latest sync gets
   `present = 0` there. A game present nowhere is hidden unless "show unavailable" is on.
 - "Last launched" on a device card is the newest `launches` row with outcome `ok`.
-- `history` holds every session of every device (migration 3 added `ended_at` and an index on
+- `history` holds every session of every device (migration 4 added `ended_at` and an index on
   `game_id`). `ended_at` is NULL while a session runs, and for a row cached before the
   migration until its next ingest. `game_id` is NULL for a session no catalog game matched; it
   keeps its `system_id` and `media_name`. Stats group sessions per tile: the game's
