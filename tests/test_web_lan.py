@@ -1,6 +1,7 @@
 import asyncio
 import dataclasses
 import json
+import logging
 import re
 import socket
 import uuid
@@ -10,12 +11,15 @@ from typing import Any
 import httpx
 import pytest
 
+from cartridge.art import MAX_BYTES, UPLOAD_BURST, UPLOAD_PER_SECOND
 from cartridge.catalog import Catalog
 from cartridge.config import load_devices, load_settings
 from cartridge.core import Core
 from cartridge.db import HistoryRow
 from cartridge.ids import game_id
+from cartridge.ratelimit import TokenBucket
 from cartridge.registry import DeviceRegistry
+from cartridge.sim.fake_zaparoo import tiny_png
 from cartridge.sim.harness import Simulation
 from cartridge.web.common import SECURITY_HEADERS
 from cartridge.web.lan import LAN_WRITE_ROUTES, build_lan_app, default_lan_hosts
@@ -351,6 +355,7 @@ async def test_games_api(lan: httpx.AsyncClient) -> None:
         "favorite",
         "devices",
         "variants",
+        "art_url",
     }
     avail = by_title["Family Only Quest"]["devices"]
     assert avail["family-room"] == {"available": True, "reason": None}
@@ -389,6 +394,8 @@ async def test_games_list_one_tile_per_game_with_its_versions(lan: httpx.AsyncCl
                 "family-room": {"available": True, "reason": None},
                 "office": {"available": True, "reason": None},
             },
+            "art_url": f"/art/{METROID}",
+            "uploaded_cover": False,
         },
         {
             "id": METROID_EUROPE,
@@ -398,6 +405,8 @@ async def test_games_list_one_tile_per_game_with_its_versions(lan: httpx.AsyncCl
                 "family-room": {"available": True, "reason": None},
                 "office": {"available": False, "reason": "not_on_device"},
             },
+            "art_url": f"/art/{METROID_EUROPE}",
+            "uploaded_cover": False,
         },
     ]
     sonic = next(g for g in games if g["id"] == SONIC)
@@ -580,7 +589,9 @@ async def test_menu_route(lan: httpx.AsyncClient, sim: Simulation) -> None:
 def test_write_route_table() -> None:
     assert ("POST", "/api/launch") in LAN_WRITE_ROUTES
     assert ("DELETE", "/api/favorites/{id}") in LAN_WRITE_ROUTES
-    assert len(LAN_WRITE_ROUTES) == 5
+    assert ("PUT", "/api/games/{id}/art") in LAN_WRITE_ROUTES
+    assert ("DELETE", "/api/games/{id}/art") in LAN_WRITE_ROUTES
+    assert len(LAN_WRITE_ROUTES) == 7
 
 
 # -- art ------------------------------------------------------------------------------------------
@@ -1069,3 +1080,220 @@ async def test_the_play_history_names_the_device_a_game_is_running_on(
     await wait_for(lambda: core.registry.status("family-room").now_playing is not None)
     assert (await lan.get(f"/api/games/{METROID}")).json()["play"]["playing_on"] == "family-room"
     assert (await lan.get(f"/api/games/{SONIC}")).json()["play"]["playing_on"] is None
+
+
+# -- uploaded covers (spec 8.4, 9.5) --------------------------------------------------------------
+
+IMG = {"X-Cartridge": "1"}
+CHUNK = 64 * 1024
+
+
+def cover(content_type: str = "image/png") -> dict[str, str]:
+    return {**IMG, "Content-Type": content_type}
+
+
+def png(marker: bytes = b"") -> bytes:
+    return tiny_png() + marker
+
+
+class Body:
+    """A streamed request body (no Content-Length) that counts how much of it the server pulled."""
+
+    def __init__(self, total: int, head: bytes = b"") -> None:
+        self.total = total
+        self.head = head
+        self.sent = 0
+
+    async def __aiter__(self) -> Any:
+        if self.head:
+            self.sent += len(self.head)
+            yield self.head
+        while self.sent < self.total:
+            self.sent += CHUNK
+            yield b"\0" * CHUNK
+
+
+async def test_upload_and_remove_a_cover(lan: httpx.AsyncClient, core: Core) -> None:
+    r = await lan.put(f"/api/games/{METROID_EUROPE}/art", content=png(b"europe"), headers=cover())
+    assert r.status_code == 200
+    game = r.json()
+    assert game["id"] == METROID  # the whole group, so the sheet and the tile both update
+    usa, europe = game["variants"]
+    assert [usa["uploaded_cover"], europe["uploaded_cover"]] == [False, True]
+    assert europe["art_url"].startswith(f"/art/{METROID_EUROPE}?v=")
+    version = europe["art_url"].split("?v=")[1]
+    assert re.fullmatch(r"[0-9a-f]{8}", version)
+    assert game["art_url"] == usa["art_url"] == f"/art/{METROID}?v={version}"  # the tile shows it too
+    assert (await lan.get(f"/api/games/{METROID}")).json() == game
+
+    served = await lan.get(europe["art_url"])
+    assert served.status_code == 200 and served.content == png(b"europe")
+    assert served.headers["content-type"] == "image/png"
+    assert served.headers["x-content-type-options"] == "nosniff"
+    assert served.headers["cache-control"] == "public, max-age=604800" and served.headers["etag"]
+    again = await lan.get(europe["art_url"], headers={"If-None-Match": served.headers["etag"]})
+    assert again.status_code == 304
+    plain = await lan.get(f"/art/{METROID_EUROPE}")  # a URL that doesn't name the upload is never kept long
+    assert plain.content == png(b"europe") and plain.headers["cache-control"] == "no-cache"
+    tile = await lan.get(game["art_url"])
+    assert tile.content == png(b"europe") and tile.headers["cache-control"] == "public, max-age=604800"
+
+    r = await lan.request("DELETE", f"/api/games/{METROID_EUROPE}/art", content=b"{}", headers=W)
+    assert r.status_code == 200
+    game = r.json()
+    assert [v["uploaded_cover"] for v in game["variants"]] == [False, False]
+    assert [v["art_url"] for v in game["variants"]] == [f"/art/{METROID}", f"/art/{METROID_EUROPE}"]
+    assert game["art_url"] == f"/art/{METROID}"
+    auto = await lan.get(f"/art/{METROID_EUROPE}")
+    assert auto.content != png(b"europe")
+    assert list(core.art.uploads_dir.rglob("*.png")) == []
+
+    r = await lan.request("DELETE", f"/api/games/{METROID_EUROPE}/art", content=b"{}", headers=W)
+    assert r.status_code == 404 and r.json()["code"] == "no_upload"
+    assert "no cover of your own" in r.json()["message"]
+
+
+@pytest.mark.parametrize(
+    ("game", "content_type", "body", "status", "code"),
+    [
+        ("unknown", "image/png", png(), 404, "unknown_game"),
+        ("bad-id", "image/png", png(), 404, "unknown_game"),
+        ("traversal", "image/png", png(), 403, "bad_request"),  # never reaches the route: no exemption, no JSON
+        ("metroid", "image/gif", b"GIF89a\x01\x00\x01\x00", 415, "unsupported_type"),
+        (
+            "metroid",
+            "image/svg+xml",
+            b'<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>',
+            415,
+            "unsupported_type",
+        ),
+        ("metroid", "image/png", b"\xff\xd8\xff\xe0 a JPEG", 415, "unsupported_type"),  # signature mismatch
+        ("metroid", "image/webp", png(), 415, "unsupported_type"),
+        ("metroid", "image/png", b'<svg xmlns="http://www.w3.org/2000/svg"/>', 415, "unsupported_type"),
+        ("metroid", "image/png", b"", 415, "unsupported_type"),
+    ],
+)
+async def test_upload_refusals(
+    lan: httpx.AsyncClient, core: Core, game: str, content_type: str, body: bytes, status: int, code: str
+) -> None:
+    ids = {"metroid": METROID, "unknown": game_id("SNES", "Nobody Has This.sfc"), "bad-id": "Not-An-Id"}
+    gid = {**ids, "traversal": "..%2f..%2fetc"}[game]
+    r = await lan.put(f"/api/games/{gid}/art", content=body, headers=cover(content_type))
+    assert r.status_code == status and r.json()["code"] == code
+    assert set(r.json()) == {"code", "message"}
+    assert core.db.art(METROID) is None or core.db.art(METROID).source != "upload"  # type: ignore[union-attr]
+    assert not core.art.uploads_dir.exists() or list(core.art.uploads_dir.rglob("*")) == []
+
+
+async def test_upload_too_long_by_header_is_refused_before_reading(lan: httpx.AsyncClient) -> None:
+    body = Body(MAX_BYTES + 1, png())
+    headers = {**cover(), "Content-Length": str(MAX_BYTES + 1)}
+    r = await lan.put(f"/api/games/{METROID}/art", content=body, headers=headers)
+    assert r.status_code == 413 and r.json()["code"] == "too_large" and "5 MB" in r.json()["message"]
+    assert body.sent == 0
+
+
+async def test_upload_too_long_by_stream_is_cut_off_at_the_limit(lan: httpx.AsyncClient, core: Core) -> None:
+    body = Body(4 * MAX_BYTES, png())
+    r = await lan.put(f"/api/games/{METROID}/art", content=body, headers=cover())
+    assert r.status_code == 413 and r.json()["code"] == "too_large"
+    assert body.sent <= MAX_BYTES + 2 * CHUNK  # dropped as soon as it passed the limit, not read to the end
+    exactly = png() + b"\0" * (MAX_BYTES - len(png()))  # the limit itself is allowed
+    assert (await lan.put(f"/api/games/{METROID}/art", content=exactly, headers=cover())).status_code == 200
+
+
+async def test_upload_checks_run_in_order(lan: httpx.AsyncClient) -> None:
+    unknown = game_id("SNES", "Nobody Has This.sfc")
+    huge = {"Content-Length": str(MAX_BYTES + 1)}
+    cases = [
+        (unknown, {**cover("image/gif"), **huge}, 404),  # the game before the type
+        (METROID, {**cover("image/gif"), **huge}, 415),  # the type before the declared length
+        (METROID, {**cover(), **huge}, 413),  # the declared length before the signature
+    ]
+    for gid, headers, status in cases:
+        body = Body(MAX_BYTES + 1, b"not an image")
+        r = await lan.put(f"/api/games/{gid}/art", content=body, headers=headers)
+        assert r.status_code == status, headers
+        assert body.sent == 0  # none of them read the body
+
+
+async def test_upload_rate_limit(lan: httpx.AsyncClient, core: Core) -> None:
+    core.art.uploads = TokenBucket(capacity=UPLOAD_BURST, rate=UPLOAD_PER_SECOND, clock=lambda: 0.0)
+    for _ in range(3):  # refused before the bucket: they cost no token
+        assert (await lan.put(f"/api/games/{METROID}/art", content=b"x", headers=cover("image/gif"))).status_code == 415
+    for i in range(UPLOAD_BURST):
+        r = await lan.put(f"/api/games/{SONIC}/art", content=png(str(i).encode()), headers=cover())
+        assert r.status_code == 200, i
+    body = Body(MAX_BYTES, png())
+    r = await lan.put(f"/api/games/{METROID}/art", content=body, headers=cover())  # one bucket, any game
+    assert r.status_code == 429 and r.json()["code"] == "rate_limited"
+    assert r.headers["retry-after"] == "5" and "wait 5 s" in r.json()["message"]
+    assert body.sent == 0
+    assert core.db.art(METROID) is None or core.db.art(METROID).source != "upload"  # type: ignore[union-attr]
+    assert (
+        await lan.request("DELETE", f"/api/games/{SONIC}/art", content=b"{}", headers=W)
+    ).status_code == 200  # not limited
+
+
+async def test_upload_guards(lan: httpx.AsyncClient) -> None:
+    url = f"/api/games/{METROID}/art"
+    for headers in (
+        {"Content-Type": "image/png"},  # no X-Cartridge
+        {**cover(), "Origin": "http://evil.example.com"},
+        {**cover(), "Origin": "null"},
+        {**IMG, "Content-Type": "application/json"},  # this route takes an image
+        {**IMG, "Content-Type": "text/plain"},
+        {**IMG, "Content-Type": "multipart/form-data; boundary=x"},
+        {**IMG, "Content-Type": "application/x-www-form-urlencoded"},
+        IMG,
+        {**cover(), "X-Forwarded-For": "198.51.100.7"},
+    ):
+        r = await lan.put(url, content=png(), headers=headers)
+        assert r.status_code == 403 and r.json()["code"] == "bad_request", headers
+    # No other write route accepts an image, nor a DELETE of a cover.
+    for method, path in [(m, p) for m, p in LAN_WRITE_ROUTES if (m, p) != ("PUT", "/api/games/{id}/art")]:
+        r = await lan.request(method, write_url(path), content=png(), headers=cover())
+        assert r.status_code == 403 and r.json()["code"] == "bad_request", (method, path)
+    r = await lan.put(f"/api/games/{METROID}/art/", content=png(), headers=cover())  # near misses get no exemption
+    assert r.status_code == 403
+    r = await lan.post(url, content=png(), headers=cover())
+    assert r.status_code == 403
+
+
+async def test_upload_body_is_never_logged(lan: httpx.AsyncClient, caplog: pytest.LogCaptureFixture) -> None:
+    marker = b"BODY-MARKER-7f3a"
+    with caplog.at_level(logging.DEBUG):
+        ok = await lan.put(f"/api/games/{METROID}/art", content=png(marker), headers=cover())
+        bad = await lan.put(f"/api/games/{METROID}/art", content=b"\xff\xd8\xff" + marker, headers=cover())
+        big = await lan.put(f"/api/games/{METROID}/art", content=Body(2 * MAX_BYTES, marker), headers=cover())
+    assert (ok.status_code, bad.status_code, big.status_code) == (200, 415, 413)
+    assert "BODY-MARKER" not in caplog.text
+
+
+async def test_upload_ignores_any_file_name_from_the_browser(lan: httpx.AsyncClient, core: Core) -> None:
+    headers = {
+        **cover("image/jpeg"),
+        "Content-Disposition": 'attachment; filename="../../evil.png"',
+        "X-File-Name": "../../evil.png",
+    }
+    r = await lan.put(f"/api/games/{METROID}/art?name=../../evil.png", content=b"\xff\xd8\xff\xe0jpeg", headers=headers)
+    assert r.status_code == 200
+    data_dir = core.settings.data_dir
+    assert [p.relative_to(data_dir).as_posix() for p in (data_dir / "uploads").rglob("*") if p.is_file()] == [
+        f"uploads/{METROID[:2]}/{METROID}.jpg"
+    ]
+    assert not [p for p in data_dir.parent.rglob("*evil*")]
+    assert (await lan.get(r.json()["art_url"])).headers["content-type"] == "image/jpeg"  # the checked type
+
+
+async def test_upload_storage_failure_is_clean(
+    lan: httpx.AsyncClient, core: Core, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_bytes(b"")
+    core.art.uploads_dir = blocker  # mkdir under a file fails
+    with caplog.at_level(logging.WARNING):
+        r = await lan.put(f"/api/games/{METROID}/art", content=png(), headers=cover())
+    assert r.status_code == 507 and r.json()["code"] == "not_stored"
+    assert str(tmp_path) not in r.text and str(tmp_path) not in caplog.text
+    assert core.db.art(METROID) is None or core.db.art(METROID).source != "upload"  # type: ignore[union-attr]

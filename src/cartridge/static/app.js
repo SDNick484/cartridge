@@ -67,6 +67,11 @@ async function main() {
       reason: $("play-reason"),
       remoteNote: $("remote-note"),
       error: $("sheet-error"),
+      cover: $("sheet-cover"),
+      coverChange: $("cover-change"),
+      coverAuto: $("cover-auto"),
+      coverFile: $("cover-file"),
+      coverStatus: $("cover-status"),
     },
     { isRemote },
   );

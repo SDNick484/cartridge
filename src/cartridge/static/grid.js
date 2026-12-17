@@ -55,6 +55,7 @@ export function initGrid(elements, { isRemote, hasSynced, open }) {
   });
   bus.addEventListener("devices-changed", renderToggle);
   bus.addEventListener("favorite-changed", () => view === "favorites" && refresh());
+  bus.addEventListener("cover-changed", (event) => showCover(event.detail));
   renderToggle();
 }
 
@@ -357,6 +358,16 @@ export function unavailableReason(game) {
   return REASONS[entry.reason] ?? "not available";
 }
 
+const tileArt = (game) => game.art_url ?? `/art/${encodeURIComponent(game.id)}`;
+
+/** A cover was uploaded or removed in the sheet: its tile shows the game's new art_url without a reload. */
+function showCover(game) {
+  for (const node of ui.grid.querySelectorAll(".tile")) {
+    const img = node.dataset.id === game.id ? node.querySelector(".frame img") : null;
+    if (img) img.src = tileArt(game);
+  }
+}
+
 const versionCount = (game) => (Array.isArray(game.variants) ? game.variants.length : 1);
 
 function tile(game) {
@@ -369,7 +380,7 @@ function tile(game) {
       dataset: { id: game.id },
       on: { click: () => onOpen(game, game.recent ? game.recent.game : null) },
     },
-    el("span", { class: "frame" }, el("img", { src: `/art/${encodeURIComponent(game.id)}`, loading: "lazy", alt: "" })),
+    el("span", { class: "frame" }, el("img", { src: tileArt(game), loading: "lazy", alt: "" })),
     el("span", { class: "tile-title", text: game.title }),
     el("span", { class: "tile-sub", text: game.system_name }),
     versionCount(game) > 1 ? el("span", { class: "tile-versions", text: `${versionCount(game)} versions` }) : null,

@@ -56,6 +56,9 @@ ART_PLACEHOLDER_CACHE = "public, max-age=3600"  # a recorded miss expires sooner
 # The sources couldn't tell, so nothing was recorded: the browser may keep the tile but asks again every time,
 # and each ask retries the sources. The ETag only spares the body when they still can't tell.
 ART_TRANSIENT_CACHE = "no-cache"
+# An uploaded cover is cached for long only at the URL that names it (art_url's ``v``). At any other URL, the plain
+# /art/<id> above all, it is revalidated every time, so removing it never leaves it stuck in a browser's cache.
+ART_UPLOAD_ELSEWHERE_CACHE = "no-cache"
 
 # -- errors and headers ---------------------------------------------------------------------------
 
@@ -247,6 +250,8 @@ def read_routes(core: Core, mode: Mode, *, ping_seconds: float = PING_SECONDS) -
         if result is None:
             raise ApiError(404, "unknown_game", "That game isn't in the catalog.")
         cache = ART_FOUND_CACHE if result.found else ART_TRANSIENT_CACHE if result.transient else ART_PLACEHOLDER_CACHE
+        if result.upload is not None and request.query_params.get("v") != result.upload:
+            cache = ART_UPLOAD_ELSEWHERE_CACHE
         headers = {"ETag": result.etag, "Cache-Control": cache}
         if _etag_matches(request.headers.get("if-none-match"), result.etag):
             return Response(status_code=304, headers=headers)

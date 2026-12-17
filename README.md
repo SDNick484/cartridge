@@ -108,7 +108,7 @@ sh deploy/alpine/install.sh "$PWD"
 |---|---|---|
 | `/etc/conf.d/cartridge` | settings (below) | `root:cartridge` 0640 |
 | `/etc/cartridge/devices.yaml` | your devices | `root:cartridge` 0640 |
-| `/var/lib/cartridge/` | database and artwork cache | `cartridge` 0700 |
+| `/var/lib/cartridge/` | database, artwork cache (`art/`) and your uploaded covers (`uploads/`) | `cartridge` 0700 |
 | `/var/log/cartridge/cartridge.log` | service output | `cartridge` |
 
 Then edit `/etc/cartridge/devices.yaml`, check it, and start the service:
@@ -128,7 +128,7 @@ The smoke test (`deploy/alpine/smoke-test.sh`) runs the whole install in a stock
 
 [ha-deploy](https://github.com/SDNick484/ha-deploy)'s release mode can build, deploy, verify and roll back every green merge to `main` on the host. This repo meets its contract (`docs/contract.md` there):
 
-- **`deploy/app.toml`**, the manifest: the `cartridge` user and service, the init script `deploy/alpine/cartridge.initd`, the `python3` package, the data directory `/var/lib/cartridge` (snapshotted before each deploy, without the artwork cache in `art/`, which is refetched on a miss), and the build command. The database migrates when the server starts, so there is no `migrate` step. Nothing in it is host specific.
+- **`deploy/app.toml`**, the manifest: the `cartridge` user and service, the init script `deploy/alpine/cartridge.initd`, the `python3` package, the data directory `/var/lib/cartridge` (snapshotted before each deploy, without the artwork cache in `art/`, which is refetched on a miss; uploaded covers in `uploads/` are in the snapshot), and the build command. The database migrates when the server starts, so there is no `migrate` step. Nothing in it is host specific.
 - **`deploy/release/build.sh`**, the build: run unprivileged from a read-only export of the commit, it makes a relocatable venv (`python3 -m venv --copies`) with this commit installed, plus `run.sh`. ha-deploy installs it as `/opt/cartridge/releases/<sha>` with a `COMMIT` file, and points `/opt/cartridge/current` at the running one.
 - **One init script and one `run.sh` for both layouts.** The init script runs `/opt/cartridge/current/run.sh` when there is one, and `/opt/cartridge/run.sh` (the `install.sh` layout) otherwise. `run.sh` starts `python -m cartridge` from the venv beside its own resolved path, so the server keeps running, and reporting, the release it started from.
 - **`/healthz` on the LAN app reports the commit**: `{"status": "ok", "commit": "<40 hex digits>"}`, read from the `COMMIT` file beside the running venv on every request, also on a 503. The remote app's `/healthz` never does (it is answered before Access and returns no data).
@@ -195,7 +195,7 @@ Set these in `/etc/conf.d/cartridge` (or the environment of `cartridge serve`).
 | `CF_ACCESS_TEAM_DOMAIN` | none | Your Access team domain, e.g. `example.cloudflareaccess.com` |
 | `CF_ACCESS_AUD` | none | The Access application's AUD tag (comma-separate several) |
 | `REMOTE_ALLOWED_EMAILS` | none | Only these emails may use the remote app |
-| `DATA_DIR` | `/var/lib/cartridge` | Database and artwork cache |
+| `DATA_DIR` | `/var/lib/cartridge` | Database, artwork cache and uploaded covers |
 | `DEVICES_FILE` | `/etc/cartridge/devices.yaml` | The device list |
 | `ART_ONLINE` | `1` | `0` never fetches artwork from the internet |
 | `SYNC_INTERVAL_HOURS` | `6` | How often each device's catalog is synced |
@@ -239,6 +239,10 @@ Covers are looked up in this order and cached under `DATA_DIR/art`:
 3. A **generated tile**: the title on a color per system. It is never cached as "found", so real art replaces it later.
 
 A miss is remembered for 7 days so a missing title doesn't cost a request on every page view. Zaparoo's search rows say whether a device holds a cover (`hasCover`, see `Z-HASCOVER` below), and each sync records the answer per device. When a sync reports a cover for a game whose miss is remembered, the game is looked up again at once, on the devices only; libretro art is replaced by the device's the same way; and a game that every device says has no cover isn't asked of `media.image` at all. Set `ART_ONLINE=0` to turn off the online sources (the libretro one) entirely. There is no ScreenScraper support and Cartridge needs no API key.
+
+### Your own covers
+
+When neither source has a cover, or has the wrong box (arcade alternates, homebrew, and hacks are the usual cases), open the game's sheet on the LAN app and press **Change cover** to upload an image of your own for the version selected in the sheet. It takes a PNG, JPEG or WebP image of up to 5 MB, stored exactly as uploaded (no resizing). The cover shows at once, on the tile and on every version of the game that has no uploaded cover of its own, and a second upload on a particular version changes only that version. Nothing automatic replaces it: not a sync, not a device that reports a cover later, and no expiry. **Use automatic cover** (shown only when the selected version has its own upload) deletes it and goes back to the device's or libretro's art. Uploading works only on the LAN app; the remote app shows uploaded covers but has no way to change them, and TV mode hides the controls. Uploaded covers are your data, not cache: they live in `DATA_DIR/uploads` (beside the cache in `DATA_DIR/art`, never inside it), so back up that folder with the database. Cartridge creates it on the first upload. Up to 10 uploads in quick succession are accepted, then one every 5 seconds.
 
 ## Pre-launch hook
 

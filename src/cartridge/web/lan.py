@@ -3,7 +3,8 @@
 The LAN side has no login, so every request must look like it came straight from a browser on this
 network: no proxy headers, a Host we serve, and for writes a JSON content type, the ``X-Cartridge``
 header (which forces a CORS preflight no page of ours answers) and a same-site Origin. No route or
-middleware ever sets ``Access-Control-*``.
+middleware ever sets ``Access-Control-*``. The one non-JSON body is a cover upload (``PUT
+/api/games/{id}/art``): an ``image/*`` type there, which the route then narrows to PNG, JPEG or WebP.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import ipaddress
 import json
 import logging
 import math
+import re
 import socket
 import uuid
 from typing import Any
@@ -27,6 +29,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from cartridge.art import EXTENSIONS, MAX_BYTES, sniff
 from cartridge.catalog import SyncRateLimited
 from cartridge.core import Core
 from cartridge.errors import ApiError
@@ -38,6 +41,7 @@ from cartridge.web.common import (
     SecurityHeadersMiddleware,
     read_routes,
 )
+from cartridge.web.dto import game_detail_dto
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +61,7 @@ FORWARDED_HEADERS = frozenset(
 SAFE_METHODS = frozenset({"GET", "HEAD"})
 WILDCARD_BINDS = frozenset({"", "0.0.0.0", "::"})
 MAX_BODY = 4096
+UPLOAD_PATH = re.compile(r"/api/games/[^/]+/art")  # with PUT: the one route whose body isn't JSON (spec 9.5)
 
 # (path, methods, handler name): the one table write_routes() builds from and LAN_WRITE_ROUTES lists,
 # so tests that iterate the latter can't miss a route.
@@ -65,6 +70,7 @@ WRITE_SPECS: list[tuple[str, tuple[str, ...], str]] = [
     ("/api/devices/{name}/menu", ("POST",), "menu"),
     ("/api/devices/{name}/sync", ("POST",), "sync"),
     ("/api/favorites/{id}", ("POST", "DELETE"), "favorite"),
+    ("/api/games/{id}/art", ("PUT", "DELETE"), "cover"),
 ]
 LAN_WRITE_ROUTES: list[tuple[str, str]] = [(m, path) for path, methods, _ in WRITE_SPECS for m in methods]
 
@@ -136,7 +142,11 @@ class LanGuard:
             return "That host name isn't served here; use the address Cartridge was set up with."
         if scope["method"] in SAFE_METHODS:
             return None
-        if headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        content_type = headers.get("content-type", "").split(";")[0].strip().lower()
+        if scope["method"] == "PUT" and UPLOAD_PATH.fullmatch(scope["path"]):
+            if not content_type.startswith("image/"):  # which image types are allowed is the route's 415
+                return "A cover must be sent as the image itself."
+        elif content_type != "application/json":
             return "Writes must be sent as application/json."
         if headers.get("x-cartridge") != "1":
             return "Writes must come from the Cartridge page."
@@ -210,6 +220,27 @@ def _launch_request(data: dict[str, Any]) -> LaunchRequest:
     return LaunchRequest(device, game, replace, rid.lower())
 
 
+# -- uploaded covers (spec 8.4, 9.5) ---------------------------------------------------------------
+
+
+def _too_large() -> ApiError:
+    return ApiError(413, "too_large", f"That image is too large; a cover can be up to {MAX_BYTES // (1024 * 1024)} MB.")
+
+
+def _unsupported() -> ApiError:
+    return ApiError(415, "unsupported_type", "A cover must be a PNG, JPEG or WebP image.")
+
+
+async def _read_image(request: Request) -> bytes:
+    """The body, read in chunks and dropped as soon as it passes the limit. Never logged."""
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_BYTES:
+            raise _too_large()
+    return bytes(body)
+
+
 def write_routes(core: Core) -> list[BaseRoute]:
     syncs: set[asyncio.Task[object]] = set()  # keeps fire-and-forget syncs alive until they finish
 
@@ -247,7 +278,59 @@ def write_routes(core: Core) -> list[BaseRoute]:
             raise ApiError(404, "unknown_game", "That game isn't in the catalog.")
         return JSONResponse({"game": game_id, "favorite": on})
 
-    handlers = {"launch": launch, "menu": menu, "sync": sync, "favorite": favorite}
+    def known_game(request: Request) -> str:
+        game_id = str(request.path_params["id"])
+        if not is_game_id(game_id) or core.db.game(game_id) is None:
+            raise ApiError(404, "unknown_game", "That game isn't in the catalog.")
+        return game_id
+
+    def updated(game_id: str) -> Response:
+        item = core.catalog.game(game_id)
+        play = None if item is None else core.catalog.play(item.id)
+        assert item is not None and play is not None  # games are never deleted
+        # What GET /api/games/{id} answers, so the sheet that sent this keeps its play history.
+        return JSONResponse(game_detail_dto(item, play))
+
+    async def cover(request: Request) -> Response:
+        """PUT stores an uploaded cover for one version; DELETE goes back to the automatic one. Checks run in the
+        order of spec 8.4, each with its own error; the body is the image itself, stored as received."""
+        game_id = known_game(request)  # 404
+        if request.method == "DELETE":
+            await _no_body(request)
+            if not core.art.remove_upload(game_id):
+                raise ApiError(404, "no_upload", "This version has no cover of your own to remove.")
+            return updated(game_id)
+        content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+        if content_type not in EXTENSIONS:  # 415
+            raise _unsupported()
+        declared = request.headers.get("content-length")
+        if declared is not None and not (declared.isascii() and declared.isdigit()):
+            raise _bad("Content-Length must be a whole number.")
+        if declared is not None and int(declared) > MAX_BYTES:  # 413, before a byte is read
+            raise _too_large()
+        wait = core.art.uploads.take()  # 429: one shared bucket, taken before the body is read
+        if wait > 0:
+            raise ApiError(
+                429,
+                "rate_limited",
+                f"Too many covers were uploaded just now; wait {max(1, math.ceil(wait))} s and try again.",
+                retry_after=max(1, math.ceil(wait)),
+            )
+        data = await _read_image(request)  # 413 as soon as the stream passes the limit
+        if sniff(data) != content_type:  # 415: the first bytes must be what the type says
+            raise ApiError(
+                415, "unsupported_type", "That file isn't the PNG, JPEG or WebP image it says it is; choose another."
+            )
+        try:
+            core.art.store_upload(game_id, data, content_type)
+        except OSError as exc:  # the message would carry a server path: log the class only
+            log.warning("Could not store an uploaded cover for %s: %s", game_id, type(exc).__name__)
+            raise ApiError(
+                507, "not_stored", "The cover couldn't be saved; check the server's free disk space."
+            ) from None
+        return updated(game_id)
+
+    handlers = {"launch": launch, "menu": menu, "sync": sync, "favorite": favorite, "cover": cover}
     return [Route(path, handlers[name], methods=list(methods)) for path, methods, name in WRITE_SPECS]
 
 

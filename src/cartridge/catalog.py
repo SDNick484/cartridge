@@ -26,7 +26,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from cartridge.db import Database, GameFilter, GameRow, GroupingRow, GroupPlay, HistoryRow, PlayedTile
+from cartridge.db import ArtRow, Database, GameFilter, GameRow, GroupingRow, GroupPlay, HistoryRow, PlayedTile
 from cartridge.events import EventHub
 from cartridge.ids import game_id
 from cartridge.ratelimit import KeyedTokenBucket
@@ -182,6 +182,8 @@ class VariantItem:
     label: str
     favorite: bool
     availability: dict[str, Availability]
+    cover: str | None = None  # the version of the uploaded cover it shows (its own or another member's), if any
+    own_cover: bool = False  # it has an uploaded cover of its own
 
 
 @dataclass(frozen=True)
@@ -195,6 +197,7 @@ class GameItem:
     favorite: bool
     availability: dict[str, Availability]
     variants: list[VariantItem]
+    cover: str | None = None  # the uploaded cover the tile (the primary) shows, as VariantItem.cover
 
 
 @dataclass(frozen=True)
@@ -578,6 +581,15 @@ class Catalog:
         presence = self.db.presence(ids)
         favorites = self.db.favorite_ids(ids)
         devices = self._target_devices()
+        uploads: dict[str, list[ArtRow]] = {}  # group key -> its uploaded covers, the primary's first (spec 8.4)
+        for key, upload in self.db.group_uploads([r.group_key for r in rows]):
+            uploads.setdefault(key, []).append(upload)
+
+        def cover(m: GameRow) -> tuple[str | None, bool]:
+            group = uploads.get(m.group_key, [])
+            own = next((u for u in group if u.game_id == m.id), None)
+            shown = own or (group[0] if group else None)
+            return (shown.version if shown else None), own is not None
 
         def availability(game_id: str) -> dict[str, Availability]:
             out: dict[str, Availability] = {}
@@ -594,7 +606,9 @@ class Catalog:
         items: list[GameItem] = []
         for r in rows:
             group = members.get(r.group_key) or [r]  # a primary is always offered; the fallback is belt and braces
-            variants = [VariantItem(m.id, m.variant_label, m.id in favorites, availability(m.id)) for m in group]
+            variants = [
+                VariantItem(m.id, m.variant_label, m.id in favorites, availability(m.id), *cover(m)) for m in group
+            ]
             items.append(
                 GameItem(
                     r.id,
@@ -604,6 +618,7 @@ class Catalog:
                     any(v.favorite for v in variants),
                     {d: _union([v.availability[d] for v in variants]) for d in devices},
                     variants,
+                    cover(r)[0],
                 )
             )
         return items

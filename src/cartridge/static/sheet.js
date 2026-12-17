@@ -4,7 +4,7 @@
 // gives it; `selectedId` is the version Play, the star, the art and the device list act on. A group with one
 // version shows no picker. Each section of the sheet is drawn by its own render function below.
 
-import { ApiFailure, del, getJSON, newRequestId, postJSON } from "./api.js";
+import { ApiFailure, del, getJSON, newRequestId, postJSON, putImage } from "./api.js";
 import { bus, confirmSheet, el, emit, openSheet, toast } from "./dom.js";
 import { deviceByName, getSelected, stateText } from "./devices.js";
 import { REASONS, surprise } from "./grid.js";
@@ -16,6 +16,10 @@ let current = null;
 let selectedId = null;
 let busy = false;
 let favoriteChanged = false;
+let uploading = false;
+let edits = 0; // counts the changes made from this sheet, so an older read never replaces a newer answer
+
+const COVER_TYPES = ["image/png", "image/jpeg", "image/webp"];
 
 export function initSheet(elements, { isRemote }) {
   Object.assign(ui, elements);
@@ -23,6 +27,9 @@ export function initSheet(elements, { isRemote }) {
   ui.play.addEventListener("click", play);
   ui.star.addEventListener("click", toggleStar);
   ui.again.addEventListener("click", () => busy || surprise());
+  ui.coverChange.addEventListener("click", () => ui.coverFile.click());
+  ui.coverFile.addEventListener("change", uploadCover);
+  ui.coverAuto.addEventListener("click", useAutomaticCover);
   ui.dialog.addEventListener("close", () => {
     current = null;
     selectedId = null;
@@ -44,9 +51,10 @@ export async function openGame(game, preferredId = null, { viaSurprise: picked =
   setError("");
   render();
   openSheet(ui.dialog);
+  const before = ++edits;
   try {
     const fresh = await getJSON(`/api/games/${encodeURIComponent(game.id)}`);
-    if (current && current.id === game.id) {
+    if (current && current.id === game.id && edits === before) {
       current = fresh;
       if (!versionsOf(fresh).some((v) => v.id === selectedId)) selectedId = fresh.id;
       render();
@@ -64,7 +72,7 @@ function setError(text) {
 /** The versions a sheet offers, primary first; a game from an older page without them is its own one version. */
 function versionsOf(game) {
   if (Array.isArray(game.variants) && game.variants.length > 0) return game.variants;
-  return [{ id: game.id, label: game.title, favorite: game.favorite, devices: game.devices }];
+  return [{ id: game.id, label: game.title, favorite: game.favorite, devices: game.devices, art_url: game.art_url }];
 }
 
 function selectedVersion() {
@@ -113,10 +121,11 @@ function render() {
   renderDevices(version);
   renderHistory(game);
   renderActions(game, version);
+  renderCover(version);
 }
 
 function renderArt(version) {
-  const src = `/art/${encodeURIComponent(version.id)}`;
+  const src = version.art_url ?? `/art/${encodeURIComponent(version.id)}`;
   if (ui.art.getAttribute("src") !== src) ui.art.src = src;
 }
 
@@ -267,6 +276,24 @@ function renderActions(game, version) {
   ui.reason.textContent = why ?? "";
 }
 
+/**
+ * Change cover / Use automatic cover (spec 10): the LAN app only, for the selected version. "Use automatic cover"
+ * shows only when that version has an uploaded cover of its own. TV mode hides both (style.css), so the D-pad path
+ * to Play is what it was.
+ */
+function renderCover(version) {
+  ui.cover.hidden = remote;
+  if (remote) return;
+  ui.coverChange.disabled = uploading;
+  ui.coverAuto.hidden = !version.uploaded_cover;
+  ui.coverAuto.disabled = uploading;
+}
+
+function setCoverStatus(text) {
+  ui.coverStatus.textContent = text;
+  ui.coverStatus.hidden = !text;
+}
+
 // -- actions ------------------------------------------------------------------------------------
 
 /** Stars the selected version; the tile counts as a favorite while any of its versions is one. */
@@ -277,6 +304,7 @@ async function toggleStar() {
   const path = `/api/favorites/${encodeURIComponent(version.id)}`;
   try {
     await (want ? postJSON(path) : del(path));
+    edits += 1;
     favoriteChanged = true;
     if (current && current.id === game.id) {
       const variants = versionsOf(current).map((v) => (v.id === version.id ? { ...v, favorite: want } : v));
@@ -322,6 +350,60 @@ async function play() {
     setError(error instanceof ApiFailure ? error.message : "That didn't work; try again.");
   } finally {
     busy = false;
+    if (current) render();
+  }
+}
+
+/** The server's answer to a cover change is the whole game: the sheet and its tile take the new art_url. */
+function coverChanged(game, fresh) {
+  if (current && current.id === game.id && fresh) {
+    edits += 1;
+    current = fresh;
+    if (!versionsOf(fresh).some((v) => v.id === selectedId)) selectedId = fresh.id;
+  }
+  if (fresh) emit("cover-changed", fresh);
+}
+
+async function uploadCover() {
+  const file = ui.coverFile.files?.[0];
+  ui.coverFile.value = ""; // picking the same file again still fires a change
+  if (!file || !current || uploading) return;
+  const game = current;
+  const version = selectedVersion();
+  if (!COVER_TYPES.includes(file.type)) {
+    setError("A cover must be a PNG, JPEG or WebP image.");
+    return;
+  }
+  uploading = true;
+  setError("");
+  setCoverStatus("Uploading… 0%");
+  render();
+  try {
+    const path = `/api/games/${encodeURIComponent(version.id)}/art`;
+    const fresh = await putImage(path, file, (done) => setCoverStatus(`Uploading… ${Math.round(done * 100)}%`));
+    coverChanged(game, fresh);
+  } catch (error) {
+    setError(error instanceof ApiFailure ? error.message : "That didn't work; try again.");
+  } finally {
+    uploading = false;
+    setCoverStatus("");
+    if (current) render();
+  }
+}
+
+async function useAutomaticCover() {
+  if (!current || uploading) return;
+  const game = current;
+  const version = selectedVersion();
+  uploading = true;
+  setError("");
+  render();
+  try {
+    coverChanged(game, await del(`/api/games/${encodeURIComponent(version.id)}/art`));
+  } catch (error) {
+    setError(error instanceof ApiFailure ? error.message : "That didn't work; try again.");
+  } finally {
+    uploading = false;
     if (current) render();
   }
 }

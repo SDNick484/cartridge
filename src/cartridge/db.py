@@ -7,6 +7,7 @@ strings supplied by callers, so tests need no clock.
 
 from __future__ import annotations
 
+import hashlib
 import random
 import sqlite3
 import time
@@ -243,6 +244,11 @@ class ArtRow:
     status: str  # found | none
     fetched_at: str
     retry_after: str | None
+
+    @property
+    def version(self) -> str:
+        """A short token that changes with every stored cover: an uploaded cover's ``art_url`` ``v`` (spec 8.4)."""
+        return hashlib.sha256(f"{self.file}|{self.fetched_at}".encode()).hexdigest()[:8]
 
 
 @dataclass(frozen=True)
@@ -856,11 +862,64 @@ class Database:
         status: Literal["found", "none"],
         fetched_at: str,
         retry_after: str | None,
-    ) -> None:
-        self._conn.execute(
+    ) -> bool:
+        """Record what an automatic source found; False (nothing written) when the game has an uploaded cover.
+
+        The WHERE makes "nothing automatic replaces an upload" (spec 8.4) a property of the table, so a resolution
+        that was already running when the cover was uploaded can't overwrite it.
+        """
+        cur = self._conn.execute(
             "INSERT INTO art(game_id, source, file, content_type, status, fetched_at, retry_after) "
             "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(game_id) DO UPDATE SET source = excluded.source, "
             "file = excluded.file, content_type = excluded.content_type, status = excluded.status, "
-            "fetched_at = excluded.fetched_at, retry_after = excluded.retry_after",
+            "fetched_at = excluded.fetched_at, retry_after = excluded.retry_after WHERE art.source != 'upload'",
             (game_id, source, file, content_type, status, fetched_at, retry_after),
         )
+        return cur.rowcount > 0
+
+    # -- uploaded covers (spec 8.4) ------------------------------------------------------------
+
+    def set_upload(self, game_id: str, file: str, content_type: str, fetched_at: str) -> None:
+        """Record an uploaded cover: it replaces whatever row the game had. ``file`` is relative to the uploads."""
+        self._conn.execute(
+            "INSERT INTO art(game_id, source, file, content_type, status, fetched_at, retry_after) "
+            "VALUES (?, 'upload', ?, ?, 'found', ?, NULL) ON CONFLICT(game_id) DO UPDATE SET source = 'upload', "
+            "file = excluded.file, content_type = excluded.content_type, status = 'found', "
+            "fetched_at = excluded.fetched_at, retry_after = NULL",
+            (game_id, file, content_type, fetched_at),
+        )
+
+    def delete_upload(self, game_id: str) -> ArtRow | None:
+        """Remove a game's own uploaded cover row and return it; None when it has none."""
+        with self.transaction():
+            r = self._conn.execute("SELECT * FROM art WHERE game_id = ? AND source = 'upload'", (game_id,)).fetchone()
+            if r is None:
+                return None
+            self._conn.execute("DELETE FROM art WHERE game_id = ? AND source = 'upload'", (game_id,))
+        return ArtRow(**dict(r))
+
+    def group_uploads(self, group_keys: Sequence[str]) -> list[tuple[str, ArtRow]]:
+        """(group key, row) for every uploaded cover in these groups: the primary's first, then in the sheet's order."""
+        if not group_keys:
+            return []
+        rows = self._conn.execute(
+            "SELECT g.group_key AS group_key, a.* FROM art a JOIN games g ON g.id = a.game_id "
+            f"WHERE a.source = 'upload' AND g.group_key IN ({_marks(len(group_keys))}) "
+            "ORDER BY g.group_key, g.is_primary DESC, g.variant_rank IS NULL, g.variant_rank, g.id",
+            list(group_keys),
+        ).fetchall()
+        out: list[tuple[str, ArtRow]] = []
+        for r in rows:
+            fields = dict(r)
+            key = fields.pop("group_key")
+            out.append((key, ArtRow(**fields)))
+        return out
+
+    def cover_upload(self, game_id: str) -> ArtRow | None:
+        """The uploaded cover a game shows: its own, else another member's of its group (spec 8.4)."""
+        row = self.game(game_id)
+        if row is None:
+            return None
+        uploads = [a for _, a in self.group_uploads([row.group_key])]
+        own = next((a for a in uploads if a.game_id == game_id), None)
+        return own or (uploads[0] if uploads else None)

@@ -91,6 +91,8 @@ class VariantDTO(TypedDict):
     label: str  # from the file name only, never a path or folder
     favorite: bool
     devices: dict[str, AvailabilityDTO]
+    art_url: str  # /art/<id>, plus ?v=<version> while it shows an uploaded cover (spec 8)
+    uploaded_cover: bool  # it has an uploaded cover of its own, so "Use automatic cover" applies (spec 10)
 
 
 class GameDTO(TypedDict):
@@ -101,6 +103,7 @@ class GameDTO(TypedDict):
     favorite: bool  # any member is a favorite
     devices: dict[str, AvailabilityDTO]  # the union over members
     variants: list[VariantDTO]  # the offered members, primary first; one entry for a game with one version
+    art_url: str  # the tile's art: the primary's, as VariantDTO.art_url
 
 
 class PlayDeviceDTO(TypedDict):
@@ -271,6 +274,11 @@ def _devices(availability: dict[str, Availability]) -> dict[str, AvailabilityDTO
     return {d: AvailabilityDTO(available=a.available, reason=a.reason) for d, a in availability.items()}
 
 
+def art_url(game_id: str, cover: str | None) -> str:
+    """The art route for a game id; an uploaded cover's version makes it a new URL, so browsers fetch it at once."""
+    return f"/art/{game_id}" if cover is None else f"/art/{game_id}?v={cover}"
+
+
 def game_dto(item: GameItem) -> GameDTO:
     return GameDTO(
         id=item.id,
@@ -280,9 +288,17 @@ def game_dto(item: GameItem) -> GameDTO:
         favorite=item.favorite,
         devices=_devices(item.availability),
         variants=[
-            VariantDTO(id=v.id, label=v.label, favorite=v.favorite, devices=_devices(v.availability))
+            VariantDTO(
+                id=v.id,
+                label=v.label,
+                favorite=v.favorite,
+                devices=_devices(v.availability),
+                art_url=art_url(v.id, v.cover),
+                uploaded_cover=v.own_cover,
+            )
             for v in item.variants
         ],
+        art_url=art_url(item.id, item.cover),
     )
 
 

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import re
 from collections.abc import Callable
@@ -13,8 +14,10 @@ from cartridge.art import (
     PLAYLISTS,
     SYSTEM_COLORS,
     ArtCache,
+    _Art,
     libretro_url,
     placeholder_svg,
+    sniff,
 )
 from cartridge.catalog import Catalog
 from cartridge.db import Database
@@ -622,10 +625,13 @@ async def test_art_from_other_sources_is_not_replaced_by_the_device(
 ) -> None:
     # Device art is final, and so is art someone put there themselves: only libretro art is replaced.
     for gid, source in ((METROID, "zaparoo"), (DKC, "upload")):
-        path = art.art_dir / gid[:2] / f"{gid}.png"
+        path = (art.uploads_dir if source == "upload" else art.art_dir) / gid[:2] / f"{gid}.png"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"mine")
-        db.set_art(gid, source, f"{gid[:2]}/{gid}.png", "image/png", "found", T0.isoformat(), None)
+        if source == "upload":  # an upload lives beside the cache, in its own folder (spec 8.4)
+            db.set_upload(gid, f"{gid[:2]}/{gid}.png", "image/png", T0.isoformat())
+        else:
+            db.set_art(gid, source, f"{gid[:2]}/{gid}.png", "image/png", "found", T0.isoformat(), None)
     db._conn.execute("UPDATE device_media SET has_cover = 1")
     db._conn.execute("UPDATE device_media SET synced_at = '2099-01-01T00:00:00.000000'")
     calls = count_artwork_calls(registry, monkeypatch)
@@ -684,3 +690,216 @@ async def test_no_real_network(art: ArtCache, net: Net) -> None:
     for g in (DKC, FACADE, GUNSTAR):
         assert await art.get(g) is not None
     assert {r.url.host for r in net.requests} <= {"thumbnails.libretro.com"}
+
+
+# -- uploaded covers (spec 8.4) --------------------------------------------------------------------
+
+METROID_EUR = game_id("SNES", "Super Metroid (Europe).sfc")
+
+
+def png(marker: bytes = b"") -> bytes:
+    return tiny_png() + marker  # trailing bytes after IEND: still a PNG to a signature check, and tells covers apart
+
+
+async def test_sniff_reads_signatures_only() -> None:
+    assert sniff(tiny_png()) == "image/png"
+    assert sniff(b"\xff\xd8\xff\xe0rest") == "image/jpeg"
+    assert sniff(b"RIFF\x00\x00\x00\x00WEBPVP8 ") == "image/webp"
+    for other in (b"", b"GIF89a", b'<svg xmlns="http://www.w3.org/2000/svg"/>', b"RIFF\x00\x00\x00\x00WAVE", b"\x89PN"):
+        assert sniff(other) is None
+
+
+async def test_an_upload_is_served_for_its_id_from_its_own_folder(art: ArtCache, db: Database) -> None:
+    assert art.uploads_dir == art.art_dir.parent / "uploads"  # beside the cache, never inside it
+    art.store_upload(DKC, png(b"mine"), "image/png")
+    row = db.art(DKC)
+    assert row is not None and row.source == "upload" and row.status == "found"
+    assert row.file == f"{DKC[:2]}/{DKC}.png"  # from the id and the type only, relative
+    assert (art.uploads_dir / row.file).read_bytes() == png(b"mine")
+    assert not (art.art_dir / row.file).exists()
+    got = await art.get(DKC)
+    assert got is not None and got.found and got.body == png(b"mine") and got.content_type == "image/png"
+    assert got.upload == row.version
+
+
+async def test_an_upload_replaces_the_cached_cover_and_drops_its_cache_file(
+    art: ArtCache, db: Database, registry: DeviceRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = await art.get(METROID)  # the device's
+    cached = db.art(METROID)
+    assert first is not None and cached is not None and cached.source == "zaparoo" and cached.file
+    art.store_upload(METROID, b"\xff\xd8\xffjpeg", "image/jpeg")
+    assert not (art.art_dir / cached.file).exists()
+    calls = count_artwork_calls(registry, monkeypatch)
+    got = await art.get(METROID)
+    assert got is not None and got.body == b"\xff\xd8\xffjpeg" and got.content_type == "image/jpeg"
+    art.store_upload(METROID, png(b"second"), "image/png")  # another type: the old upload's file goes
+    assert not (art.uploads_dir / METROID[:2] / f"{METROID}.jpg").exists()
+    got = await art.get(METROID)
+    assert got is not None and got.body == png(b"second")
+    assert calls == []
+
+
+async def test_an_upload_survives_syncs_the_libretro_upgrade_and_the_miss_timer(
+    art: ArtCache,
+    sim: Simulation,
+    net: Net,
+    db: Database,
+    clock: Clock,
+    registry: DeviceRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    net.respond = png_response
+    assert (await art.get(DKC)) is not None
+    libretro = db.art(DKC)
+    assert libretro is not None and libretro.source == "libretro"
+    art.store_upload(DKC, png(b"mine"), "image/png")
+    # Everything that would replace libretro art or retry a miss: a device reports a cover in a newer sync.
+    set_cover(sim, "family-room", "Donkey Kong Country", has_cover=True, art=True)
+    clock.advance(60)
+    assert (await art.catalog.sync("family-room")).status == "ok"
+    row = db.art(DKC)
+    assert row is not None and row.source == "upload"
+    assert not art._libretro_art_upgrade_due(DKC, row) and not art._miss_retry_due(DKC, row)
+    assert not art._needs_fetch(DKC)
+    calls = count_artwork_calls(registry, monkeypatch)
+    await art.prefetch([DKC])
+    clock.advance(8 * 86400)  # past any miss timer
+    await art.catalog.sync("office")
+    got = await art.get(DKC)
+    assert got is not None and got.body == png(b"mine")
+    assert calls == [] and len(net.requests) == 1  # nobody was asked again
+    assert db.art(DKC) == row
+
+
+async def test_a_resolution_already_running_never_overwrites_or_deletes_an_upload(art: ArtCache, db: Database) -> None:
+    art.store_upload(DKC, png(b"mine"), "image/png")
+    row = db.art(DKC)
+    assert row is not None and row.file is not None
+    # What a fetch that started before the upload does when it lands, with a different extension.
+    landed = art._store(DKC, _Art(b"RIFF\x00\x00\x00\x00WEBP", "image/webp"), "zaparoo")
+    assert landed.found
+    assert db.art(DKC) == row  # the upload row stands
+    assert (art.uploads_dir / row.file).read_bytes() == png(b"mine")
+    assert not (art.art_dir / DKC[:2] / f"{DKC}.webp").exists()  # and the fetched copy isn't kept
+    assert not db.set_art(DKC, "none", None, None, "none", T0.isoformat(), None)  # a miss can't replace it either
+    assert db.art(DKC) == row
+    got = await art.get(DKC)
+    assert got is not None and got.body == png(b"mine")
+
+
+async def test_removing_an_upload_returns_the_automatic_cover(art: ArtCache, db: Database) -> None:
+    art.store_upload(METROID, png(b"mine"), "image/png")
+    path = art.uploads_dir / METROID[:2] / f"{METROID}.png"
+    assert path.is_file()
+    assert art.remove_upload(METROID)
+    assert not path.exists() and db.art(METROID) is None
+    got = await art.get(METROID)
+    assert got is not None and got.body == tiny_png() and got.upload is None  # the device's again
+    row = db.art(METROID)
+    assert row is not None and row.source == "zaparoo"
+    assert not art.remove_upload(METROID)  # nothing of its own left
+    assert not art.remove_upload(DKC)
+
+
+async def test_a_missing_upload_file_falls_back_with_one_warning_and_no_path(
+    art: ArtCache, db: Database, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    art.store_upload(METROID, png(b"mine"), "image/png")
+    (art.uploads_dir / METROID[:2] / f"{METROID}.png").unlink()
+    with caplog.at_level(logging.DEBUG, logger="cartridge"):
+        for _ in range(3):
+            got = await art.get(METROID)
+            assert got is not None and got.body == tiny_png() and got.upload is None
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warnings) == 1 and "uploaded cover" in warnings[0].getMessage()
+    assert str(tmp_path) not in caplog.text and "uploads" not in caplog.text
+    row = db.art(METROID)
+    assert row is not None and row.source == "zaparoo"
+
+
+async def test_an_unreadable_upload_is_kept_and_never_read_from_the_cache(
+    art: ArtCache, db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    art.store_upload(METROID, png(b"mine"), "image/png")
+    planted = art.art_dir / METROID[:2] / f"{METROID}.png"  # same relative name, in the cache folder
+    planted.parent.mkdir(parents=True, exist_ok=True)
+    planted.write_bytes(b"not the upload")
+    real = Path.read_bytes
+
+    def flaky(self: Path) -> bytes:
+        if self.parent.parent == art.uploads_dir:
+            raise PermissionError("denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", flaky)
+    got = await art.get(METROID)
+    assert got is not None and got.body != b"not the upload" and got.upload is None
+    row = db.art(METROID)
+    assert row is not None and row.source == "upload"  # still there for when the file can be read again
+
+
+async def test_a_group_member_shows_another_members_upload_until_it_has_its_own(art: ArtCache, db: Database) -> None:
+    usa, eur = db.game(METROID), db.game(METROID_EUR)
+    assert usa is not None and eur is not None and usa.group_key == eur.group_key and usa.is_primary
+
+    art.store_upload(METROID_EUR, png(b"europe"), "image/png")
+    for gid in (METROID, METROID_EUR):  # one upload fixes the tile and every version
+        got = await art.get(gid)
+        assert got is not None and got.body == png(b"europe")
+    item = art.catalog.game(METROID)
+    assert item is not None
+    europe = db.art(METROID_EUR)
+    assert europe is not None
+    assert item.cover == europe.version
+    assert [(v.id, v.cover, v.own_cover) for v in item.variants] == [
+        (METROID, europe.version, False),
+        (METROID_EUR, europe.version, True),
+    ]
+
+    art.store_upload(METROID, png(b"usa"), "image/png")  # the primary's own overrides only the primary
+    for gid, body in ((METROID, png(b"usa")), (METROID_EUR, png(b"europe"))):
+        got = await art.get(gid)
+        assert got is not None and got.body == body
+
+    assert art.remove_upload(METROID_EUR)  # now Europe shows the primary's
+    got = await art.get(METROID_EUR)
+    assert got is not None and got.body == png(b"usa")
+    usa_row = db.art(METROID)
+    item = art.catalog.game(METROID_EUR)
+    assert item is not None and usa_row is not None
+    assert [(v.cover, v.own_cover) for v in item.variants] == [(usa_row.version, True), (usa_row.version, False)]
+
+
+async def test_a_new_upload_gets_a_new_version(art: ArtCache, db: Database, clock: Clock) -> None:
+    art.store_upload(DKC, png(b"one"), "image/png")
+    one = db.art(DKC)
+    clock.advance(1)
+    art.store_upload(DKC, png(b"one"), "image/png")  # the same bytes again still make a new art_url
+    two = db.art(DKC)
+    assert one is not None and two is not None and one.version != two.version
+
+
+async def test_an_upload_is_served_at_once_while_an_older_resolution_still_runs(
+    art: ArtCache, registry: DeviceRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = asyncio.Event()
+    for name in registry.names():
+        target = registry.target(name)
+        assert target is not None
+
+        async def stuck(ref, max_size):  # type: ignore[no-untyped-def]
+            await release.wait()
+            return None
+
+        monkeypatch.setattr(target, "artwork", stuck)
+    older = asyncio.create_task(art.get(METROID))  # a tile asked before the upload; its device is slow
+    await asyncio.sleep(0.01)
+    assert METROID in art._inflight
+    art.store_upload(METROID, png(b"mine"), "image/png")
+    got = await asyncio.wait_for(art.get(METROID), 1)  # doesn't join the older resolution
+    assert got is not None and got.body == png(b"mine")
+    release.set()
+    await older
+    row = art.db.art(METROID)
+    assert row is not None and row.source == "upload"  # and that resolution's answer didn't replace it

@@ -472,6 +472,23 @@ dialog.sheet::backdrop {
   gap: 10px;
 }
 
+.cover-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+}
+
+.cover-controls[hidden], body.tv .cover-controls {
+  display: none; /* TV mode: a file picker isn't a D-pad task, and nothing sits between the art and Play */
+}
+
+.cover-controls .muted {
+  flex-basis: 100%;
+  text-align: center;
+}
+
 .versions-wrap {
   display: grid;
   gap: 6px;

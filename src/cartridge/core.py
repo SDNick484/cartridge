@@ -81,6 +81,7 @@ async def build_core(
             http=client,
             online=settings.art_online,
             version=__version__,
+            uploads_dir=settings.data_dir / "uploads",  # beside the cache, never in it (spec 8.4)
         )
         core = Core(settings, db, registry, catalog, art, hub, LaunchService(catalog, registry, db, hub), http=client)
         await registry.start()
