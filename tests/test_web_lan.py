@@ -13,6 +13,7 @@ import pytest
 from cartridge.catalog import Catalog
 from cartridge.config import load_devices, load_settings
 from cartridge.core import Core
+from cartridge.db import HistoryRow
 from cartridge.ids import game_id
 from cartridge.registry import DeviceRegistry
 from cartridge.sim.harness import Simulation
@@ -914,3 +915,45 @@ async def test_random_game_makes_no_device_call_and_changes_nothing(lan: httpx.A
         assert (await lan.get("/api/games/random", params={"device": "family-room"})).status_code == 200
     assert (await lan.get("/api/games", params={"limit": 500})).json() == before
     assert [list(d.fake.methods) for d in sim.devices] == calls
+
+
+# -- play stats (spec 10) -------------------------------------------------------------------------
+
+
+async def test_stats_over_each_period(lan: httpx.AsyncClient, core: Core) -> None:
+    # The simulated devices' sessions are from November 2026: only all time reaches them.
+    everything = (await lan.get("/api/stats", params={"period": "all"})).json()
+    assert set(everything) == {"period", "totals", "most_time", "most_sessions", "systems", "devices", "recent"}
+    assert everything["period"] == "all"
+    assert everything["totals"] == {"seconds": 2700 + 600 + 1500 + 300 + 1200, "sessions": 5, "games": 3}
+    assert [g["title"] for g in everything["most_time"]] == ["Super Metroid", "Sonic the Hedgehog", "Contra"]
+    assert [g["title"] for g in everything["most_sessions"]][0] == "Sonic the Hedgehog"
+    top = everything["most_time"][0]
+    assert set(top) == {"game", "last_game", "title", "system_id", "system_name", "seconds", "sessions", "last_played"}
+    assert top["game"] == METROID == top["last_game"]
+    assert [(d["name"], d["label"]) for d in everything["devices"]] == [
+        ("family-room", "Family Room"),
+        ("office", "Office"),
+    ]
+    assert {s["id"] for s in everything["systems"]} == {"SNES", "Genesis", "NES"}
+    assert len(everything["recent"]) == 5 and everything["recent"][0]["title"] == "Contra"
+
+    assert (await lan.get("/api/stats")).json()["totals"]["sessions"] == 0  # 30 days by default
+    core.db.upsert_history(
+        "office", [HistoryRow("office", core.catalog._stamp(), METROID, "SNES", "Super Metroid", 120, None, None)], "x"
+    )
+    week = (await lan.get("/api/stats", params={"period": "7d"})).json()
+    assert week["totals"] == {"seconds": 120, "sessions": 1, "games": 1}
+    assert week["recent"][0]["ended_at"] is None  # a session still running
+
+
+async def test_stats_refuses_an_unknown_period(lan: httpx.AsyncClient) -> None:
+    for period in ("1y", "", "7", "ALL"):
+        r = await lan.get("/api/stats", params={"period": period})
+        assert r.status_code == 400 and r.json()["code"] == "bad_request"
+
+
+async def test_continue_row(lan: httpx.AsyncClient) -> None:
+    row = (await lan.get("/api/continue")).json()
+    assert [g["title"] for g in row] == ["Contra", "Super Metroid", "Sonic the Hedgehog"]
+    assert all(g["game"] for g in row)

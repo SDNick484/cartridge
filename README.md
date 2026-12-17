@@ -205,6 +205,12 @@ Set these in `/etc/conf.d/cartridge` (or the environment of `cartridge serve`).
 
 A library often holds one game several times: arcade alternates under `_alternatives`, one disc per file, two regions, or the same ROM in two folders. Cartridge shows each game once. Entries of one system whose titles match are one tile, and the tile's sheet has a **Version** picker when there is more than one to choose from, labelled from the file name (`US, set 1`, `Europe`, `Disc 2`). The tile is the version found first in this order: not under `_alternatives`, lowest disc, region USA, then World, Europe and Japan, then the shortest path. Play launches the version you pick, the star stars that version, and the device list shows where that version is. A tile counts as a favorite when any of its versions is one, and as available on a device when any of them is there. The same file in two folders has the same label, so only one copy is offered.
 
+## Stats
+
+**Stats** in the header opens the household's play stats, over the last 7 days, 30 days or all time: the games played most by time and by sessions, how the time splits across systems and devices, and the last sessions. Tapping a game opens its sheet. A game with several versions or discs counts once, as one tile. The home view also has a **Continue playing** row: the last few distinct games, most recent first. Stats are household-wide (there are no per-person profiles), the remote app shows them read-only, and nothing in them can be edited or deleted.
+
+They come from Zaparoo Core's own session record. After each game ends, and when a device comes back online, Cartridge reads `media.history` and stores every session once, newest first, until it reaches a page it already has (at most 20 pages of 100 per read). A session Cartridge can't match to a game in its catalog (a card tap for a game it never indexed) keeps its name and system and still counts toward the totals. Only sessions Core recorded are counted: Cartridge doesn't time anything itself. This relies on `Z-HISTORY-PAGES` and `Z-HISTORY-RUNNING`, both unverified.
+
 ## Artwork sources and their terms
 
 Covers are looked up in this order and cached under `DATA_DIR/art`:
@@ -305,6 +311,8 @@ Some facts about Zaparoo Core and libretro-thumbnails are taken from documentati
 | `Z-BATO-SYSTEMS` | Core on Batocera gives a console the same system id as on MiSTer (`Genesis` for the `megadrive` folder) | unverified |
 | `Z-BATO-RUN` | On Batocera, `run` returns after the game starts under EmulationStation, and `stop` returns to EmulationStation with `media.stopped` following | unverified |
 | `Z-HASCOVER` | A `media.search` row's `hasCover` is true when `media.image` has art for it, and false when not | unverified |
+| `Z-HISTORY-PAGES` | Without `distinctMedia`, `media.history` returns every session newest first, and `pagination.nextCursor`, passed back as `cursor`, returns the next page | unverified |
+| `Z-HISTORY-RUNNING` | A session still running has no `endedAt`, and a later `media.history` read gives the same `startedAt` with its `endedAt` and final `playTime` | unverified |
 
 ## Try it without hardware: `cartridge simulate`
 

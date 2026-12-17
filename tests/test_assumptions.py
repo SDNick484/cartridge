@@ -62,6 +62,16 @@ ASSUMPTIONS: tuple[tuple[str, str], ...] = (
         "and `stop` returns to EmulationStation with `media.stopped` following",
     ),
     ("Z-HASCOVER", "A `media.search` row's `hasCover` is true when `media.image` has art for it, and false when not"),
+    (
+        "Z-HISTORY-PAGES",
+        "Without `distinctMedia`, `media.history` returns every session newest first, "
+        "and `pagination.nextCursor`, passed back as `cursor`, returns the next page",
+    ),
+    (
+        "Z-HISTORY-RUNNING",
+        "A session still running has no `endedAt`, and a later `media.history` read gives the same `startedAt` "
+        "with its `endedAt` and final `playTime`",
+    ),
 )
 IDS = {i for i, _ in ASSUMPTIONS}
 DOCS = ("README.md", "HARDWARE_VALIDATION.md")
@@ -79,7 +89,7 @@ def doc_ids(name: str) -> set[str]:
 
 def test_ids_are_unique_and_well_formed():
     ids = [i for i, _ in ASSUMPTIONS]
-    assert len(ids) == len(set(ids)) == 16
+    assert len(ids) == len(set(ids)) == 18
     assert all(ID.fullmatch(i) for i in ids)
 
 

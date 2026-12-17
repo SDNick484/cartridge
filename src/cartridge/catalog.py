@@ -23,20 +23,26 @@ import random
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from cartridge.db import Database, GameFilter, GameRow, GroupingRow, HistoryRow
+from cartridge.db import Database, GameFilter, GameRow, GroupingRow, HistoryRow, PlayedTile
 from cartridge.events import EventHub
 from cartridge.ids import game_id
 from cartridge.ratelimit import KeyedTokenBucket
 from cartridge.registry import DeviceRegistry
-from cartridge.targets.base import CatalogEntry, SystemAvailability, TargetError
+from cartridge.targets.base import CatalogEntry, HistoryEntry, SystemAvailability, TargetError
 from cartridge.variants import Member, arrange, group_key
 
 log = logging.getLogger(__name__)
 
-HISTORY_LIMIT = 50
+HISTORY_LIMIT = 100  # sessions asked for per page (Core's most)
+HISTORY_PAGES = 20  # pages read per ingest at most: 2000 sessions
+PERIOD_DAYS: dict[str, int | None] = {"7d": 7, "30d": 30, "all": None}  # the periods stats are asked over
+STATS_TOP = 10  # rows in each top list
+STATS_SYSTEMS = 50
+STATS_RECENT = 10  # last sessions
+CONTINUE_LIMIT = 8  # tiles in the Continue playing row
 SYNC_NOW_BURST = 1
 SYNC_NOW_REFILL_PER_SECOND = 1 / 60
 
@@ -62,6 +68,60 @@ class RecentItem:
     started_at: str
     play_time: int
     as_of: str | None  # the device's last history ingest, set only while that device is offline
+
+
+@dataclass(frozen=True)
+class PlayedItem:
+    """A tile's play over a period. ``game_id`` opens it (its primary member); None for a session nothing matched."""
+
+    game_id: str | None
+    last_game_id: str | None  # the version played last
+    title: str
+    system_id: str
+    system_name: str
+    seconds: int
+    sessions: int
+    last_played: str
+
+
+@dataclass(frozen=True)
+class SystemTime:
+    id: str
+    name: str
+    seconds: int
+    sessions: int
+
+
+@dataclass(frozen=True)
+class DeviceTime:
+    name: str
+    label: str
+    seconds: int
+    sessions: int
+
+
+@dataclass(frozen=True)
+class SessionItem:
+    device: str
+    game_id: str | None
+    title: str
+    system_id: str
+    started_at: str
+    ended_at: str | None  # None while it runs
+    seconds: int
+
+
+@dataclass(frozen=True)
+class Stats:
+    period: str
+    seconds: int
+    sessions: int
+    games: int  # tiles played
+    most_time: list[PlayedItem]
+    most_sessions: list[PlayedItem]
+    systems: list[SystemTime]
+    devices: list[DeviceTime]
+    recent: list[SessionItem]
 
 
 @dataclass(frozen=True)
@@ -282,17 +342,25 @@ class Catalog:
     # -- history and now playing (spec 7.2) --------------------------------------------------
 
     async def ingest_history(self, device: str) -> None:
-        """Cache the device's recent history. A device that can't answer is skipped, not an error."""
+        """Store the device's sessions, newest first, until a page is all stored already or the page cap is hit.
+
+        A device that can't answer is skipped, not an error.
+        """
         target = self.registry.target(device)
         if target is None:
             raise KeyError(device)
+
+        def caught_up(page: list[HistoryEntry]) -> bool:
+            stored = self.db.stored_sessions(device, [e.started_at for e in page])
+            return all(stored.get(e.started_at) == (e.ended_at, e.play_time) for e in page)
+
         try:
-            entries = await target.history(HISTORY_LIMIT)
+            entries = await target.history(HISTORY_LIMIT, pages=HISTORY_PAGES, caught_up=caught_up)
         except TargetError as exc:
             log.info("History of %s not ingested: %s", device, exc)
             return
-        rows = [
-            HistoryRow(
+        rows = {
+            e.started_at: HistoryRow(
                 device=device,
                 started_at=e.started_at,
                 # ASSUMPTION Z-HISTORY-PATH: history paths equal the indexed paths
@@ -301,10 +369,11 @@ class Catalog:
                 media_name=e.media_name,
                 play_time=e.play_time,
                 ingested_at=None,
+                ended_at=e.ended_at,
             )
-            for e in entries
-        ]
-        self.db.upsert_history(device, rows, self._stamp())
+            for e in reversed(entries)  # a start time seen twice keeps its newest reading
+        }
+        self.db.upsert_history(device, list(rows.values()), self._stamp())
 
     def resolve_now_playing(self, device: str) -> ResolvedNowPlaying | None:
         if self.registry.info(device) is None:
@@ -321,7 +390,7 @@ class Catalog:
     def recent(self, limit: int = 50) -> list[RecentItem]:
         as_of: dict[str, str | None] = {}
         items: list[RecentItem] = []
-        for row in self.db.recent_history(limit):
+        for row in self.db.recent_distinct(limit):
             if row.device not in as_of:
                 known = self.registry.info(row.device) is not None
                 offline = known and not self.registry.status(row.device).online
@@ -339,6 +408,46 @@ class Catalog:
                 )
             )
         return items
+
+    # -- play stats (spec 10) ----------------------------------------------------------------------
+
+    def _since(self, period: str) -> str | None:
+        days = PERIOD_DAYS[period]  # KeyError for a period nobody offers
+        return None if days is None else (self._now() - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+
+    @staticmethod
+    def _played(t: PlayedTile) -> PlayedItem:
+        return PlayedItem(
+            t.game_id, t.last_game_id, t.title, t.system_id, t.system_name, t.seconds, t.sessions, t.last_played
+        )
+
+    def stats(self, period: str) -> Stats:
+        """Household-wide play over a period, one entry per tile; KeyError for a period that isn't offered."""
+        since = self._since(period)
+        totals = self.db.play_totals(since)
+
+        def label(name: str) -> str:
+            info = self.registry.info(name)
+            return info.label if info is not None else name
+
+        return Stats(
+            period,
+            totals.seconds,
+            totals.sessions,
+            totals.tiles,
+            [self._played(t) for t in self.db.played_tiles(since, "time", STATS_TOP)],
+            [self._played(t) for t in self.db.played_tiles(since, "sessions", STATS_TOP)],
+            [SystemTime(x.key, x.name, x.seconds, x.sessions) for x in self.db.played_by_system(since)[:STATS_SYSTEMS]],
+            [DeviceTime(x.key, label(x.key), x.seconds, x.sessions) for x in self.db.played_by_device(since)],
+            [
+                SessionItem(r.device, r.game_id, r.title, r.system_id, r.started_at, r.ended_at, r.play_time)
+                for r in self.db.recent_sessions(since, STATS_RECENT)
+            ],
+        )
+
+    def continue_playing(self, limit: int = CONTINUE_LIMIT) -> list[PlayedItem]:
+        """The last distinct games played, most recent first: only tiles that can be opened and are on some device."""
+        return [self._played(t) for t in self.db.played_tiles(None, "recent", limit, continuing=True)]
 
     # -- catalog queries (spec 10) -----------------------------------------------------------
 

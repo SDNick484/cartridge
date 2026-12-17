@@ -91,8 +91,12 @@ confirmed on hardware is an `Assumption` (§13).
   A share scraped into ES-style `gamelist.xml` plus image folders is exactly what those
   scrapers read, which is why §8 makes the scraped share the primary art source.
 - **History, active media and stop.**
-  - `media.history {limit ≤ 100, distinctMedia}` returns entries with `systemId`,
-    `mediaPath`, `mediaName`, `startedAt`, `playTime` and an optional `mediaId`.
+  - `media.history {limit ≤ 100, distinctMedia, cursor}` returns entries with `systemId`,
+    `mediaPath`, `mediaName`, `startedAt`, `endedAt`, `playTime` and an optional `mediaId`,
+    and a `pagination` object (`hasNextPage`, `pageSize`, and `nextCursor` to pass back as
+    `cursor`: `Z-HISTORY-PAGES`). Without `distinctMedia` every session is listed, so a game
+    played twice appears twice. A session still running has no `endedAt`
+    (`Z-HISTORY-RUNNING`).
   - `media.active` returns the active media or `null`.
   - `stop` returns a MiSTer to its menu.
   - The notifications `media.started`, `media.stopped` and `media.indexing` are pushed.
@@ -353,7 +357,7 @@ device_media(device, game_id → games, media_ref TEXT, abs_path TEXT, present I
              synced_at, has_cover INT NULL, PK(device, game_id))   -- server-only columns; has_cover: §8.1
 favorites(game_id PK → games, added_at)
 history(device, started_at, game_id NULL, system_id, media_name, play_time,
-        PK(device, started_at))                           -- cached from media.history
+        ingested_at, ended_at NULL, PK(device, started_at))  -- one row per session, from media.history
 launches(id PK, device, game_id, requested_at, outcome, detail)   -- Cartridge's own log
 art(game_id PK, source, rank, file, content_type, etag, status, fetched_at, retry_after)
                                                 -- source: share|zaparoo|libretro|none (§8.1)
@@ -363,6 +367,11 @@ sync_runs(id PK, device, started_at, finished_at, status, seen, added, missing, 
 - **Games are never deleted.** A game not seen on a device in the latest sync gets
   `present = 0` there. A game present nowhere is hidden unless "show unavailable" is on.
 - "Last launched" on a device card is the newest `launches` row with outcome `ok`.
+- `history` holds every session of every device (migration 4 added `ended_at` and an index on
+  `game_id`). `ended_at` is NULL while a session runs, and for a row cached before the
+  migration until its next ingest. `game_id` is NULL for a session no catalog game matched; it
+  keeps its `system_id` and `media_name`. Stats group sessions per tile: the game's
+  `group_key`, or `x:<system>|<lowercased name>` for an unmatched one.
 - `variant_rank` is a member's place among its group's offered members (0 is the primary,
   and `is_primary` mirrors it); NULL means not offered. Migration 2 added the four columns
   and made every existing game a group of its own (`group_key = id`), and so does inserting
@@ -424,10 +433,18 @@ sync_runs(id PK, device, started_at, finished_at, status, seen, added, missing, 
     `mediaPath` matches the indexed path, ASSUMPTION Z-HISTORY-PATH).
   - If it can't be resolved, the device card shows `mediaName` without a link.
 - **History.**
-  - `media.history {limit: 50, distinctMedia: true}` on connect and after each
-    `media.stopped`, upserted into `history`.
-  - **Recently played** merges every device's history newest first, tagged by device. It
-    includes games started from the MiSTer menu or an NFC card.
+  - `media.history {limit: 100}`, without `distinctMedia`, on connect and after each
+    `media.stopped`: every session is upserted into `history` (key: device and start time),
+    so a repeat session of a game is its own row. Reading goes newest first, page by page
+    (`cursor`), and stops at the first page whose sessions are all stored as they stand, or
+    after 20 pages. A session that was still running when read is stored with no `ended_at`
+    and updated on a later ingest (the same start time), so it is never counted twice.
+  - A session is matched to a game as a now-playing one is: its `mediaPath` through
+    `device_media.abs_path`, which is the same for MiSTer and Batocera. One that doesn't
+    match keeps its name and system and still counts in the stats.
+  - **Recently played** merges every device's history newest first, tagged by device, one
+    entry per game per device (its newest session). It includes games started from the
+    MiSTer menu or an NFC card.
   - An offline device's history is served from the cache with its "as of" time.
 
 ### 7.3 Launch
@@ -740,6 +757,10 @@ sync, at concurrency 2.
   - Recently played shows a group once, at its newest entry; its sheet opens on the version
     that was played.
   - At least 3 columns at 412 px with no horizontal scroll; more columns as the width grows.
+  - A **Continue playing** row above the grid on the home view (no chip, no search): the last
+    few distinct games played on any device, most recent first, one per tile, only games that
+    are in the catalog and on some device. It hides when a filter or a search is on, and a
+    tile opens its sheet on the version played last.
   - Filter chips: systems (only those with present games), Favorites, Recently played, A–Z.
     Pressing the active chip again releases it and returns to the all-games view.
   - "Only games for {device}" is on by default. Unavailable games are dimmed with a reason
@@ -763,6 +784,14 @@ sync, at concurrency 2.
   - A sheet opened this way has a **Surprise me** button of its own that picks another, because
     a modal sheet covers the header. With no match, the grid's "No games match" message shows.
   - The sheet opens on the version available on the selected device, when the tile's primary is not.
+- **Stats.**
+  - A **Stats** button in the header opens a sheet over a period: 7 days, 30 days (the
+    default) or all time. It lists the most played games by time and by sessions, time per
+    system, time per device, and the last sessions; plain lists with bars, no chart library.
+    A game row opens its launch sheet (the version played last).
+  - Stats count per tile (§6.2), so the versions and discs of a game are one entry. They are
+    household-wide and read-only, on both apps. `GET /api/stats?period=7d|30d|all` and
+    `GET /api/continue` carry them; devices appear by name and label only.
 - **TV.**
   - A "TV mode" toggle, also turned on by `?tv=1`, adds larger tiles, a visible focus ring,
     and spatial arrow-key navigation (`focus.js`).
@@ -917,6 +946,8 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
 | Z-BATO-SYSTEMS | Core on Batocera gives a console the same system id as on MiSTer (`Genesis` for the `megadrive` folder) |
 | Z-BATO-RUN | On Batocera, `run` returns after the game starts under EmulationStation, and `stop` returns to EmulationStation with `media.stopped` following |
 | Z-HASCOVER | A `media.search` row's `hasCover` is true when `media.image` has art for it, and false when not |
+| Z-HISTORY-PAGES | Without `distinctMedia`, `media.history` returns every session newest first, and `pagination.nextCursor`, passed back as `cursor`, returns the next page |
+| Z-HISTORY-RUNNING | A session still running has no `endedAt`, and a later `media.history` read gives the same `startedAt` with its `endedAt` and final `playTime` |
 
 ---
 

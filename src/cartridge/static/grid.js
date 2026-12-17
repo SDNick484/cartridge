@@ -1,7 +1,7 @@
 // Filter chips, search, the box-art grid with infinite scroll, and its empty states (spec 10).
 
 import { getJSON } from "./api.js";
-import { bus, clear, el, toast } from "./dom.js";
+import { bus, clear, el, emit, toast } from "./dom.js";
 import { deviceByName, getDevices, getSelected, syncNow, usable } from "./devices.js";
 
 const PAGE_SIZE = 120;
@@ -117,6 +117,7 @@ export function reload() {
   clear(ui.grid);
   clear(ui.empty);
   ui.empty.hidden = true;
+  emit("grid-reloaded", { plain: view === "all" && !query }); // the home view: the Continue playing row shows
   loadMore();
 }
 
@@ -282,7 +283,7 @@ async function loadMore() {
 
 // -- tiles and empty states ---------------------------------------------------------------------
 
-function unavailableReason(game) {
+export function unavailableReason(game) {
   const device = getSelected();
   if (!device) return null;
   const entry = game.devices[device.name];

@@ -121,12 +121,23 @@ _MIGRATIONS = [
     """
     ALTER TABLE device_media ADD COLUMN has_cover INTEGER;
     """,
+    # version 4: every session, not just the newest per game (spec 6.3). `ended_at` is NULL while a session runs
+    # (and for a row cached before this migration, until its next ingest).
+    """
+    ALTER TABLE history ADD COLUMN ended_at TEXT;
+    CREATE INDEX history_game ON history(game_id);
+    """,
 ]
 
 
 def _present_anywhere(alias: str) -> str:
     # IN, not a correlated EXISTS: device_media's key starts with device, so EXISTS would scan it once per game.
     return f"{alias}.id IN (SELECT dm.game_id FROM device_media dm WHERE dm.present = 1)"
+
+
+def played_group(alias: str) -> str:
+    """A condition for a query over games ``alias``: its group has a session. For filters ("played = yes")."""
+    return f"{alias}.group_key IN (SELECT pg.group_key FROM history ph JOIN games pg ON pg.id = ph.game_id)"
 
 
 @dataclass(frozen=True)
@@ -241,6 +252,56 @@ class HistoryRow:
     media_name: str
     play_time: int
     ingested_at: str | None
+    ended_at: str | None = None  # None while the session runs
+
+
+@dataclass(frozen=True)
+class SessionRow:
+    """One play session (spec 6.3). ``game_id`` is the member played, None when no catalog game matched."""
+
+    device: str
+    started_at: str
+    ended_at: str | None
+    play_time: int
+    game_id: str | None
+    title: str  # the catalog title, else the name Zaparoo recorded
+    system_id: str
+    system_name: str
+
+
+@dataclass(frozen=True)
+class PlayedTile:
+    """What one tile (a group, or an unmatched name on one system) was played for over a period."""
+
+    tile: str  # the group key; ``x:<system>|<name>`` for sessions no catalog game matched
+    game_id: str | None  # the tile's primary member; None when unmatched
+    last_game_id: str | None  # the member played last
+    title: str
+    system_id: str
+    system_name: str
+    seconds: int
+    sessions: int
+    last_played: str
+
+
+@dataclass(frozen=True)
+class PlayedSlice:
+    """Time and sessions on one system or one device over a period."""
+
+    key: str  # a system id or a device name
+    name: str  # a system's name; a device's name again (the label is the registry's)
+    seconds: int
+    sessions: int
+
+
+@dataclass(frozen=True)
+class PlayTotals:
+    seconds: int
+    sessions: int
+    tiles: int
+
+
+PlayOrder = Literal["time", "sessions", "recent"]
 
 
 def fts_query(q: str) -> str | None:
@@ -591,24 +652,149 @@ class Database:
         return {r["game_id"] for r in rows}
 
     def upsert_history(self, device: str, entries: Sequence[HistoryRow], ingested_at: str) -> None:
-        """Cache media.history rows; `ingested_at` backs the 'as of' time for an offline device."""
+        """Store sessions (one row per device and start time) and refresh ones already stored.
+
+        A session that was still running when first read is updated, never added twice. `ingested_at` backs the
+        'as of' time for an offline device.
+        """
         with self.transaction():
             for e in entries:
                 self._conn.execute(
-                    "INSERT INTO history(device, started_at, game_id, system_id, media_name, play_time, ingested_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(device, started_at) DO UPDATE SET "
+                    "INSERT INTO history(device, started_at, game_id, system_id, media_name, play_time, ingested_at, "
+                    "ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(device, started_at) DO UPDATE SET "
                     "game_id = excluded.game_id, system_id = excluded.system_id, media_name = excluded.media_name, "
-                    "play_time = excluded.play_time, ingested_at = excluded.ingested_at",
-                    (device, e.started_at, e.game_id, e.system_id, e.media_name, e.play_time, ingested_at),
+                    "play_time = excluded.play_time, ingested_at = excluded.ingested_at, ended_at = excluded.ended_at",
+                    (device, e.started_at, e.game_id, e.system_id, e.media_name, e.play_time, ingested_at, e.ended_at),
                 )
 
-    def recent_history(self, limit: int) -> list[HistoryRow]:
+    def stored_sessions(self, device: str, started_ats: Sequence[str]) -> dict[str, tuple[str | None, int]]:
+        """(ended_at, play_time) of each given session already stored, by start time: what ingest compares against."""
+        if not started_ats:
+            return {}
         rows = self._conn.execute(
-            "SELECT device, started_at, game_id, system_id, media_name, play_time, ingested_at FROM history "
+            "SELECT started_at, ended_at, play_time FROM history "
+            f"WHERE device = ? AND started_at IN ({_marks(len(started_ats))})",
+            [device, *started_ats],
+        ).fetchall()
+        return {r["started_at"]: (r["ended_at"], int(r["play_time"])) for r in rows}
+
+    def recent_history(self, limit: int) -> list[HistoryRow]:
+        """Every session, newest first."""
+        rows = self._conn.execute(
+            "SELECT device, started_at, game_id, system_id, media_name, play_time, ingested_at, ended_at FROM history "
             "ORDER BY started_at DESC, device LIMIT ?",
             (limit,),
         ).fetchall()
         return [HistoryRow(**dict(r)) for r in rows]
+
+    def recent_distinct(self, limit: int) -> list[HistoryRow]:
+        """Recently played: each device's newest session of each game (an unmatched one: of each name), newest first."""
+        rows = self._conn.execute(
+            "SELECT device, started_at, game_id, system_id, media_name, play_time, ingested_at, ended_at FROM ("
+            "SELECT h.*, ROW_NUMBER() OVER (PARTITION BY h.device, "
+            "COALESCE(h.game_id, h.system_id || '|' || h.media_name) ORDER BY h.started_at DESC) AS rn "
+            "FROM history h) WHERE rn = 1 "
+            "ORDER BY started_at DESC, device LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [HistoryRow(**dict(r)) for r in rows]
+
+    # -- play stats (spec 6.3, 10): per tile, so the versions and discs of a game count once ----------------------
+    # `since` is an ISO-8601 UTC string (None: all time), compared with started_at; callers own the clock.
+
+    _SESSIONS = (
+        "SELECT h.device, h.started_at, h.ended_at, h.play_time, h.game_id, h.media_name, g.title AS game_title, "
+        "COALESCE(g.system_id, h.system_id) AS system_id, "
+        "COALESCE(g.group_key, 'x:' || h.system_id || '|' || lower(h.media_name)) AS tile "
+        "FROM history h LEFT JOIN games g ON g.id = h.game_id WHERE h.started_at >= ?"
+    )
+
+    def played_tiles(
+        self, since: str | None, order: PlayOrder, limit: int, *, continuing: bool = False
+    ) -> list[PlayedTile]:
+        """Tiles played in the period: total time, session count and last played, most first by `order`.
+
+        ``continuing`` keeps only tiles a person can open: matched to a catalog game that some device has now.
+        """
+        where = (
+            f"WHERE p.id IS NOT NULL AND EXISTS (SELECT 1 FROM games m WHERE m.group_key = t.tile "
+            f"AND m.variant_rank IS NOT NULL AND {_present_anywhere('m')}) "
+            if continuing
+            else ""
+        )
+        by = {
+            "time": "t.seconds DESC, t.sessions DESC, t.last_played DESC",
+            "sessions": "t.sessions DESC, t.seconds DESC, t.last_played DESC",
+            "recent": "t.last_played DESC",
+        }[order]
+        rows = self._conn.execute(
+            f"WITH s AS ({self._SESSIONS}), t AS ("
+            # With one MAX() in the query, SQLite takes the bare columns from the row holding the max: the last session.
+            "SELECT tile, SUM(play_time) AS seconds, COUNT(*) AS sessions, MAX(started_at) AS last_played, "
+            "game_id AS last_game_id, system_id, media_name FROM s GROUP BY tile) "
+            "SELECT t.tile, p.id AS game_id, t.last_game_id, COALESCE(p.title, t.media_name) AS title, t.system_id, "
+            "COALESCE(sy.name, t.system_id) AS system_name, t.seconds, t.sessions, t.last_played FROM t "
+            "LEFT JOIN games p ON p.id = "
+            "(SELECT MIN(m.id) FROM games m WHERE m.group_key = t.tile AND m.is_primary = 1) "
+            f"LEFT JOIN systems sy ON sy.id = t.system_id {where}ORDER BY {by}, t.tile LIMIT ?",
+            (since or "", limit),
+        ).fetchall()
+        return [PlayedTile(**dict(r)) for r in rows]
+
+    def played_by_system(self, since: str | None) -> list[PlayedSlice]:
+        """Time and sessions per system (the played game's own system when matched), most time first."""
+        rows = self._conn.execute(
+            f"WITH s AS ({self._SESSIONS}) SELECT s.system_id AS key, COALESCE(sy.name, s.system_id) AS name, "
+            "SUM(s.play_time) AS seconds, COUNT(*) AS sessions FROM s LEFT JOIN systems sy ON sy.id = s.system_id "
+            "GROUP BY s.system_id ORDER BY seconds DESC, sessions DESC, name, key",
+            (since or "",),
+        ).fetchall()
+        return [PlayedSlice(**dict(r)) for r in rows]
+
+    def played_by_device(self, since: str | None) -> list[PlayedSlice]:
+        """Time and sessions per device name, most time first."""
+        rows = self._conn.execute(
+            f"WITH s AS ({self._SESSIONS}) SELECT s.device AS key, s.device AS name, SUM(s.play_time) AS seconds, "
+            "COUNT(*) AS sessions FROM s GROUP BY s.device ORDER BY seconds DESC, sessions DESC, key",
+            (since or "",),
+        ).fetchall()
+        return [PlayedSlice(**dict(r)) for r in rows]
+
+    def play_totals(self, since: str | None) -> PlayTotals:
+        r = self._conn.execute(
+            f"WITH s AS ({self._SESSIONS}) SELECT COALESCE(SUM(play_time), 0), COUNT(*), COUNT(DISTINCT tile) FROM s",
+            (since or "",),
+        ).fetchone()
+        return PlayTotals(int(r[0]), int(r[1]), int(r[2]))
+
+    def recent_sessions(self, since: str | None, limit: int) -> list[SessionRow]:
+        """The last sessions in the period, newest first, on every device."""
+        return self._sessions(since, None, limit)
+
+    def sessions_of_group(self, group_key: str, limit: int) -> list[SessionRow]:
+        """The newest sessions of every version of one tile, over all time (the launch sheet's play history)."""
+        return self._sessions(None, group_key, limit)
+
+    def _sessions(self, since: str | None, tile: str | None, limit: int) -> list[SessionRow]:
+        rows = self._conn.execute(
+            f"WITH s AS ({self._SESSIONS}) SELECT s.device, s.started_at, s.ended_at, s.play_time, s.game_id, "
+            "COALESCE(s.game_title, s.media_name) AS title, s.system_id, COALESCE(sy.name, s.system_id) AS system_name "
+            "FROM s LEFT JOIN systems sy ON sy.id = s.system_id WHERE (? IS NULL OR s.tile = ?) "
+            "ORDER BY s.started_at DESC, s.device LIMIT ?",
+            (since or "", tile, tile, limit),
+        ).fetchall()
+        return [SessionRow(**dict(r)) for r in rows]
+
+    def played_groups(self, group_keys: Sequence[str]) -> set[str]:
+        """Which of these groups have any session (a running one included): "is this tile played"."""
+        if not group_keys:
+            return set()
+        rows = self._conn.execute(
+            f"SELECT DISTINCT g.group_key FROM history h JOIN games g ON g.id = h.game_id "
+            f"WHERE g.group_key IN ({_marks(len(group_keys))})",
+            list(group_keys),
+        ).fetchall()
+        return {r["group_key"] for r in rows}
 
     def history_as_of(self, device: str) -> str | None:
         r = self._conn.execute("SELECT MAX(ingested_at) FROM history WHERE device = ?", (device,)).fetchone()

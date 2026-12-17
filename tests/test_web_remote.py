@@ -172,3 +172,18 @@ async def test_random_game_is_served_read_only(remote: httpx.AsyncClient) -> Non
     assert r.status_code == 404 and r.json()["code"] == "no_match" and set(r.json()) == {"code", "message"}
     assert (await remote.get("/api/games/random")).status_code == 403  # behind Access like every route
     assert (await remote.post("/api/games/random", headers=jwt_header())).status_code in (404, 405)
+
+
+async def test_stats_and_continue_are_read_only_routes(remote: httpx.AsyncClient) -> None:
+    for path in ("/api/stats", "/api/continue"):
+        assert (await remote.get(path)).status_code == 403  # Access first
+        r = await remote.get(path, headers=jwt_header())
+        assert r.status_code == 200, path
+        for method in ("POST", "PUT", "DELETE"):
+            blocked = await remote.request(method, path, content=b"{}", headers=jwt_header())
+            assert blocked.status_code == 405, (method, path)
+    stats = (await remote.get("/api/stats", params={"period": "all"}, headers=jwt_header())).json()
+    assert stats["totals"]["sessions"] == 5 and stats["most_time"][0]["title"] == "Super Metroid"
+    assert [g["title"] for g in (await remote.get("/api/continue", headers=jwt_header())).json()][0] == "Contra"
+    bad = await remote.get("/api/stats", params={"period": "1y"}, headers=jwt_header())
+    assert bad.status_code == 400

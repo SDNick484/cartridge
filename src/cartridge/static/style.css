@@ -331,6 +331,49 @@ main {
   color: var(--accent-2);
 }
 
+/* -- continue playing ---------------------------------------------------------------------- */
+
+.continue {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.continue h2 {
+  font-size: 1.05rem;
+}
+
+.row {
+  display: flex;
+  gap: 12px;
+  padding-bottom: 6px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.card {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: var(--tile-min);
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.card.unavailable .frame {
+  opacity: 0.4;
+}
+
+.card.unavailable .tile-title {
+  color: var(--muted);
+}
+
 /* -- sheets -------------------------------------------------------------------------------- */
 
 dialog.sheet {
@@ -460,6 +503,83 @@ dialog.sheet::backdrop {
   color: var(--text);
 }
 
+/* -- stats --------------------------------------------------------------------------------- */
+
+.stats {
+  display: grid;
+  gap: 18px;
+  margin-top: 12px;
+}
+
+.stats-block {
+  display: grid;
+  gap: 8px;
+}
+
+.stats-block h3 {
+  font-size: 1rem;
+  color: var(--accent);
+}
+
+.stat-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stat-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 12px;
+  align-items: baseline;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--surface-2);
+  border-radius: 10px;
+  background: var(--bg);
+  font: inherit;
+  color: inherit;
+  text-align: left;
+}
+
+button.stat-row {
+  cursor: pointer;
+  border-color: var(--line);
+}
+
+.stat-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.stat-value {
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-sub {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.bar {
+  grid-column: 1 / -1;
+  display: block;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-2);
+}
+
+.fill {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent-2);
+}
+
 /* -- TV mode ------------------------------------------------------------------------------- */
 
 body.tv {
@@ -497,4 +617,9 @@ body.tv .top {
 body.tv .search {
   flex: 1 1 auto;
   order: 0;
+}
+
+body.tv .card:focus-visible .frame {
+  border-color: var(--accent-2);
+  transform: scale(1.04);
 }

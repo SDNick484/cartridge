@@ -198,3 +198,26 @@ Claim: a `media.search` row's `hasCover` is true when `media.image` has art for 
 Expected: `hasCover` true always comes with art from `media.image`, and `hasCover` false with an error. After step 3 the sync flips that game's `hasCover` to true and the tile shows the device's cover without waiting 7 days; a tile that showed libretro art changes to the device's. If any false row has art, remove the skip in `ArtCache._from_device` and record what the device does here.
 
 Observed on a real MiSTer before this check was written: `hasCover` was true on 5,269 of 6,062 rows, and `media.image` returned a JPEG for all 96 true rows sampled across eight systems. Not covered: no false row was checked, and nobody added art and synced.
+
+## `Z-HISTORY-PAGES`: every session, in pages
+
+Claim: without `distinctMedia`, `media.history` returns every session newest first, and `pagination.nextCursor`, passed back as `cursor`, returns the next page. Stats read history this way, stopping at the first page they already have.
+
+1. Play the same game twice, then send `{"jsonrpc":"2.0","id":"1","method":"media.history","params":{"limit":2}}`.
+2. Read the `pagination` object. If `hasNextPage` is true, send the same call with `"cursor": "<nextCursor>"`.
+3. Repeat until `hasNextPage` is false, and compare the sessions with the device's own record (the Zaparoo web UI).
+
+Expected: both sessions of the game are listed (not just the newest), newest first, and following the cursor reaches every session once, without repeats. Each entry has `startedAt`, `endedAt` and `playTime`. In Cartridge, **Stats** over all time counts both sessions. If the cursor is named differently or ignored, Cartridge reads one page only (or the same page again until the page cap): record the real parameter here and in `src/cartridge/targets/zaparoo.py`.
+
+Seen 2026-12-17 (a real MiSTer, Core 2.25.0): entries carry `startedAt`, `endedAt` and `playTime`, and the reply has a `pagination` object with `hasNextPage` and `pageSize`. Not run: the cursor name, and following it. Still unverified.
+
+## `Z-HISTORY-RUNNING`: a session that is still running
+
+Claim: a session still running has no `endedAt`, and a later `media.history` read gives the same `startedAt` with its `endedAt` and final `playTime`. Cartridge stores the running session as it is and updates it on a later read, so it is never counted twice.
+
+1. Start a game and, while it runs, send `{"jsonrpc":"2.0","id":"1","method":"media.history","params":{"limit":5}}`. Note whether the running session is listed, and its `endedAt` and `playTime`.
+2. Return to the menu and send the same call. Compare the entry with the same `startedAt`.
+
+Expected: either the running session is absent until it ends, or it is listed without `endedAt`; after it ends the entry with that `startedAt` has `endedAt` and the final `playTime`. A different `startedAt` after the end would make the session count twice: record it here, and key sessions on something else.
+
+Not run yet.

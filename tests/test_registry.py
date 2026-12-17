@@ -63,7 +63,9 @@ class StubTarget:
     async def artwork(self, ref: TargetRef, max_size: int) -> Image | None:
         return None
 
-    async def history(self, limit: int) -> list[HistoryEntry]:
+    async def history(
+        self, limit: int, *, pages: int = 1, caught_up: Callable[[list[HistoryEntry]], bool] | None = None
+    ) -> list[HistoryEntry]:
         return []
 
     async def launch(self, ref: TargetRef, *, replace: bool = False) -> None:
