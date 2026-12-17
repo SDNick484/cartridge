@@ -1140,7 +1140,8 @@ def test_edit_the_ribbon_save_and_reset_without_a_reload(ribbon_server: str, ope
     sheet.locator('.ribbon-row[data-system="NES"]').get_by_role("button", name="Move NES up").click()
     assert [r.get_attribute("data-system") for r in rows.all()] == ["NES", "SNES", "Genesis"]
     expect(sheet.locator('.ribbon-row[data-system="NES"]').get_by_role("button", name="Move NES up")).to_be_disabled()
-    expect(sheet.locator('.ribbon-row[data-system="Genesis"]').get_by_role("button")).to_have_count(0)  # off: no moves
+    off_row = sheet.locator('.ribbon-row[data-system="Genesis"]')
+    expect(off_row.get_by_role("button", name=re.compile("^Move "))).to_have_count(0)  # off: no moves
 
     # Cancel discards.
     sheet.get_by_role("button", name="Cancel").click()
@@ -1262,3 +1263,50 @@ def test_the_ribbon_editor_fits_a_phone_and_shows_errors(ribbon_server: str, ope
     no_console_problems(
         page, allowed=("Failed to load resource: the server responded with a status of 400 (Bad Request)",)
     )
+
+
+def test_change_a_system_icon_and_go_back_to_the_default(ribbon_server: str, open_page: OpenPage) -> None:
+    page = open_page(ribbon_server, 1280, 900)
+    expect(chip(page, "system:SNES")).to_be_visible()
+    page.wait_for_load_state("networkidle")
+    chip_icon = chip(page, "system:SNES").locator("img")
+    expect(chip_icon).to_have_attribute("src", "/static/icons/snes.svg")
+
+    page.get_by_role("button", name="Edit ribbon").first.click()
+    sheet = page.locator("#ribbon-sheet")
+    expect(sheet).to_be_visible()
+    row = sheet.locator('.ribbon-row[data-system="SNES"]')
+    default_button = row.get_by_role("button", name="Use default icon for Super Nintendo")
+    expect(default_button).to_have_count(0)  # shown only while the icon is an upload
+
+    # A file the picker offers is refused here when it is the wrong type, and nothing is sent.
+    sent: list[str] = []
+    page.on("request", lambda r: sent.append(r.url) if r.method == "PUT" else None)
+    row.locator("input[type=file]").set_input_files(
+        files=[{"name": "icon.gif", "mimeType": "image/gif", "buffer": b"GIF89a"}]
+    )
+    expect(row.locator(".icon-status")).to_contain_text("PNG or WebP")
+    assert sent == []
+
+    with page.expect_response(
+        lambda r: r.url.endswith("/api/systems/SNES/icon") and r.request.method == "PUT" and r.ok
+    ):
+        row.locator("input[type=file]").set_input_files(
+            files=[{"name": "../../picture.png", "mimeType": "image/png", "buffer": tiny_png()}]
+        )
+    expect(row.locator(".icon-status")).to_have_text("Icon changed.")
+    expect(row.locator("img.sys-icon")).to_have_attribute("src", re.compile(r"^/icons/SNES\?v="))
+    expect(chip_icon).to_have_attribute("src", re.compile(r"^/icons/SNES\?v="))  # the ribbon followed, with no reload
+    chip_icon.evaluate("i => i.decode().catch(() => {})")
+    assert chip_icon.evaluate("i => i.complete && i.naturalWidth > 0")
+    expect(row.get_by_role("button", name="Change icon for Super Nintendo")).to_be_focused()
+    expect(default_button).to_be_visible()
+
+    with page.expect_response(
+        lambda r: r.url.endswith("/api/systems/SNES/icon") and r.request.method == "DELETE" and r.ok
+    ):
+        default_button.click()
+    expect(chip_icon).to_have_attribute("src", "/static/icons/snes.svg")
+    expect(row.locator("img.sys-icon")).to_have_attribute("src", "/static/icons/snes.svg")
+    expect(default_button).to_have_count(0)
+    no_console_problems(page)

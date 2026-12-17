@@ -17,8 +17,8 @@ Zaparoo Core, shows it as a cover-art grid, and launches games on a chosen devic
 - `db.py`: SQLite schema and queries (FTS search, one row per group, history, launches).
 - `zaparoo_client.py`: Zaparoo Core WebSocket JSON-RPC client; owns the method allow-list.
 - `registry.py`: device registry and connection state (availability lives in `catalog.py`).
-- `icons.py`: system icons: the id-to-file table for the bundled drawings (`static/icons/`), the generic fallback, and the
-  optional `<data dir>/icons` overrides.
+- `icons.py`: system icons: the id-to-file table for the bundled drawings (`static/icons/`), the generic fallback, the
+  optional `<data dir>/icons` overrides, and the icons uploaded from the browser (`<data dir>/uploads/icons`, first in order).
 - `events.py`: SSE hub with client cap.
 - `catalog.py`: library sync per device; present flags; `regroup` places each game in its group.
 - `art.py`: artwork lookup, cache and placeholder tiles.
@@ -60,6 +60,7 @@ CI rehearsal), `HARDWARE_VALIDATION.md`.
   live in `DATA_DIR/uploads`, beside the art cache and never inside it; nothing automatic replaces one.
 - Settings written from the browser (spec 9.6, 10: the ribbon today) share one bucket: burst 10, then 1 per 5 s, taken first
   with `take_settings_write` before the body is read. A new settings route takes from the same bucket and never has its own.
+  A system icon upload (spec 10) takes from it after the checks that need no body, before the body is read.
 - The LAN app refuses proxied requests, enforces the Host allow-list and the write guards, and never sends CORS headers.
 - Strict CSP, exactly `default-src 'self'; img-src 'self' data:; connect-src 'self'`: no inline script, no CDNs.
 - Log to stderr via `logsafe`; never log request bodies.

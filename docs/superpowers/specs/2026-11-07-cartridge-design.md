@@ -814,6 +814,9 @@ sync, at concurrency 2.
      and text types a page can send without a preflight are refused on every route.
    - The ribbon routes (`PUT` and `DELETE /api/ribbon`, §10) are ordinary JSON writes: every
      guard applies unchanged, and the remote app has neither route.
+   - The second route whose `PUT` body is an image is `PUT /api/systems/{id}/icon` (§10): the type
+     must be `image/*` at the guard, and the route narrows it to PNG or WebP with a 415. Its
+     `DELETE` is an ordinary JSON write, and the remote app has neither.
    - No CORS headers are ever sent.
    - **`/healthz`** answers `{"status": "ok"}` (200) or `{"status": "not_ready"}` (503), plus
      `"commit"` on both: the full 40-character SHA on the first line of the `COMMIT` file beside
@@ -836,8 +839,11 @@ sync, at concurrency 2.
      how long to wait. It is taken first, before the body is read, so a refused body costs a
      token too; `PUT` and `DELETE` share it, and a later setting's write route takes from the
      same bucket (`take_settings_write`).
+   - System icons chosen in the browser (§10) take from that same settings bucket, after the
+     checks that need no body (the system, the declared type and length) and before the body is
+     read, as a cover upload does for its own bucket; `DELETE` takes one too.
 7. **Logging.** Logs go to stderr through `logsafe` (IPs and MACs redacted), with no
-   request bodies (an uploaded cover's bytes included). Systemd/OpenRC captures them. Every line starts with a UTC timestamp (ISO 8601, to the
+   request bodies (an uploaded cover's or icon's bytes included). Systemd/OpenRC captures them. Every line starts with a UTC timestamp (ISO 8601, to the
    second). `httpx` and `httpcore` log at WARNING unless `LOG_LEVEL=DEBUG`. A device that stays unreachable
    logs once at INFO when it goes offline and once when it is back; the retries in between log at DEBUG.
 8. **Static files.**
@@ -965,8 +971,39 @@ sync, at concurrency 2.
       served stale); `GET /icons/<system id>` serves only such files, with its real type,
       `X-Content-Type-Options: nosniff`, an `ETag` and `Cache-Control: no-cache`, and is a 404
       `unknown_icon` for any other id. A custom picture is shown as it is (not recoloured).
+    - *Icons chosen in the browser.* The ribbon editor (below) can replace a system's icon on the
+      LAN app. The order of sources is: an icon uploaded in the browser, then a file dropped in
+      `<DATA_DIR>/icons`, then the bundled drawing, then the generic one. An upload is stored
+      under `<DATA_DIR>/uploads/icons/<system id>.png` or `.webp`, by temporary file and rename,
+      named by system id alone (and only when the id matches the id pattern above) and never from
+      anything the browser sent: no file name, no URL. A new upload of the other type removes the
+      old file. `<DATA_DIR>/icons` stays a folder Cartridge never creates or writes. The same
+      limits apply as to a dropped-in file (256 KB, PNG or WebP, checked by signature), so the
+      two ways never disagree; an uploaded file that is later found bad is ignored with the same
+      one log line, and the next source shows.
+      - `PUT /api/systems/{id}/icon` takes the image as the body, with its type as the
+        `Content-Type`. The id is matched without regard to case and stored as the catalog spells
+        it. Checks run in this order, each with its own error: the system is one the catalog knows
+        (404 `unknown_system`); its id can name a file (400 `bad_request`); the declared type is
+        `image/png` or `image/webp` (415 `unsupported_type`, the message names the two types, so
+        SVG and JPEG are refused with it); the declared `Content-Length`, when sent, is at most
+        256 KB (413 `too_large`, before a byte is read); the settings-write bucket (§9.6, 429);
+        the body, read in chunks and dropped once it passes 256 KB (413); and the first bytes
+        match the declared type (415). A disk failure is a 507 `not_stored` whose message names
+        no path. The answer is that system's `SystemDTO` as `GET /api/systems` gives it.
+      - `DELETE /api/systems/{id}/icon` removes only the uploaded icon, so a dropped-in file or
+        the bundled drawing shows again; with no upload it is a 404 `no_upload` ("This system has
+        no icon of your own to remove."). It takes the settings-write bucket and answers with the
+        `SystemDTO`.
+      - `SystemDTO` gains `icon_uploaded: bool`, true while the icon in use is an upload. Its
+        `icon_url` changes with each upload (the version suffix), so no browser shows the old
+        picture. No path reaches the browser, and `test_leaks` walks the answers with an upload
+        present.
+      - A change or removal publishes the `ribbon` event (below), so every open browser reads
+        `/api/systems` again and draws the new picture.
     - Both apps serve the same icons, the route is read-only, and the CSP is unchanged: no inline
-      SVG from a response, no icon font, no CDN.
+      SVG from a response, no icon font, no CDN. The remote app has neither write route and shows
+      the result.
   - `GET /api/games` and `GET /api/games/random` take `pinned=1` (`1` or `0`, default `0`), which
     limits the result to pinned systems; with nothing configured it changes nothing. The set of
     ids is the install's, never the request's.
@@ -1035,6 +1072,16 @@ sync, at concurrency 2.
       sit under it) and the sheet never scrolls sideways.
     - *Rows are built apart.* One function draws a row from a system and its state, so a
       control that belongs to one system is one more child of the row.
+    - *Icon controls.* Each row has **Change icon** (a button that opens a file picker limited to
+      PNG and WebP) and, only while `icon_uploaded` is true, **Use default icon**. A paste while
+      the row has focus (`imageFromPaste`, as for covers) sets the icon from the clipboard's
+      image; a paste with no image says to copy the image itself, not its address. The browser
+      refuses a wrong type or an image over 256 KB before sending, and the file name is never
+      sent. Progress and errors show on the row, the row's controls are disabled while it
+      works, and focus returns to **Change icon** afterwards. Icons are sent at once, not with
+      **Save**: they are not part of the ribbon's choice, and the editor keeps what has not been
+      saved. In TV mode (`?tv=1`) these controls and their hint are hidden, like the cover
+      controls; the remote app has no editor.
     - Not in scope: a ribbon per browser or per person, hiding a system from the whole app,
       renaming systems. The remote app shows the stored ribbon and has no editor.
 - **Game sheet.**
@@ -1255,6 +1302,16 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
     log line that names the system and not the path; ids that could name another file are refused.
     A browser test checks each ribbon chip's image loaded, the name is still text, and the pressed
     state.
+  - **Icons chosen in the browser (§10):** the order of the four sources; an upload survives a
+    restart and changes the version; a store never writes an unsafe id or creates the dropped-in
+    folder; delete falls back to a dropped-in file when there is one. Each refusal with its status
+    and code, in the order above; a declared and a streamed length past the limit (the body is not
+    read in the first case, and is cut off in the second); the signature mismatch; the settings
+    bucket taken before the body and shared with the ribbon (not the cover bucket); the write
+    guards on both routes through `LAN_WRITE_ROUTES`; the remote app answering 404 or 405; the
+    `ribbon` event; no body or browser file name logged or used; a clean 507; `test_leaks` with an
+    upload present. A browser test changes a system's icon in the editor to a small PNG, sees the
+    ribbon chip show it with no reload, and uses the default again.
   - **Played filter (§10):** `played=yes` and `played=no` partition a system's tiles, each combines with
     `favorites`, `q`, a device, `show_unavailable` and `pinned`, a two-version tile with one played
     version is played, totals and paging count tiles, the pick honors it, a bad value is a 400 on

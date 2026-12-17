@@ -334,7 +334,15 @@ async def test_games_accepts_a_misconfigured_device(core: Core, sim: Simulation,
 
 async def test_systems_and_recent(lan: httpx.AsyncClient) -> None:
     systems = (await lan.get("/api/systems")).json()
-    assert systems and set(systems[0]) == {"id", "name", "manufacturer", "game_count", "pinned", "icon_url"}
+    assert systems and set(systems[0]) == {
+        "id",
+        "name",
+        "manufacturer",
+        "game_count",
+        "pinned",
+        "icon_url",
+        "icon_uploaded",
+    }
     # The core fixture's Background has ingested each device's history, as `serve` does at startup.
     recent = (await lan.get("/api/recent")).json()
     assert [r["title"] for r in recent] == ["Contra", "Super Metroid", "Sonic the Hedgehog"]
@@ -594,7 +602,9 @@ def test_write_route_table() -> None:
     assert ("DELETE", "/api/games/{id}/art") in LAN_WRITE_ROUTES
     assert ("PUT", "/api/ribbon") in LAN_WRITE_ROUTES
     assert ("DELETE", "/api/ribbon") in LAN_WRITE_ROUTES
-    assert len(LAN_WRITE_ROUTES) == 9
+    assert ("PUT", "/api/systems/{id}/icon") in LAN_WRITE_ROUTES
+    assert ("DELETE", "/api/systems/{id}/icon") in LAN_WRITE_ROUTES
+    assert len(LAN_WRITE_ROUTES) == 11
 
 
 # -- art ------------------------------------------------------------------------------------------
@@ -1038,7 +1048,15 @@ async def test_ribbon_systems_come_first_in_the_configured_order(core: Core, lan
     core.catalog.ribbon = ("snes", "bogus", "genesis")
     systems = (await lan.get("/api/systems")).json()
     assert [(s["id"], s["pinned"]) for s in systems] == [("SNES", True), ("Genesis", True), ("NES", False)]
-    assert set(systems[0]) == {"id", "name", "manufacturer", "game_count", "pinned", "icon_url"}
+    assert set(systems[0]) == {
+        "id",
+        "name",
+        "manufacturer",
+        "game_count",
+        "pinned",
+        "icon_url",
+        "icon_uploaded",
+    }
 
 
 async def test_games_pinned_limits_the_list_and_search_still_finds_the_rest(core: Core, lan: httpx.AsyncClient) -> None:
@@ -1461,7 +1479,8 @@ async def test_upload_guards(lan: httpx.AsyncClient) -> None:
         r = await lan.put(url, content=png(), headers=headers)
         assert r.status_code == 403 and r.json()["code"] == "bad_request", headers
     # No other write route accepts an image, nor a DELETE of a cover.
-    for method, path in [(m, p) for m, p in LAN_WRITE_ROUTES if (m, p) != ("PUT", "/api/games/{id}/art")]:
+    image_routes = {("PUT", "/api/games/{id}/art"), ("PUT", "/api/systems/{id}/icon")}  # the icon one: spec 9.5
+    for method, path in [(m, p) for m, p in LAN_WRITE_ROUTES if (m, p) not in image_routes]:
         r = await lan.request(method, write_url(path), content=png(), headers=cover())
         assert r.status_code == 403 and r.json()["code"] == "bad_request", (method, path)
     r = await lan.put(f"/api/games/{METROID}/art/", content=png(), headers=cover())  # near misses get no exemption
