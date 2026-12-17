@@ -157,6 +157,7 @@ class ZaparooClient:
         self._task: asyncio.Task[None] | None = None
         self._last_heard = 0.0
         self._pairing_announced = False
+        self._offline_logged = False  # True from the INFO "offline" line until the connection is usable again
         self._backoff = BACKOFF_START
 
     # --- lifecycle ---------------------------------------------------------------------------
@@ -197,7 +198,12 @@ class ZaparooClient:
                     raise
                 except (aiohttp.ClientError, OSError, TimeoutError) as exc:
                     self.error = describe_failure(exc, self.label, self.port, self.setup_hint)
-                    log.info("%s: %s", self.label, self.error)
+                    # Once when the device goes offline; the retries after it are DEBUG only.
+                    if self._offline_logged:
+                        log.debug("%s: still unreachable: %s", self.label, self.error)
+                    else:
+                        self._offline_logged = True
+                        log.info("%s: %s", self.label, self.error)
                     log.debug("%s: connect failed: %r", self.label, exc)
                 finally:
                     was_up, self.connected = self.connected, False
@@ -248,6 +254,9 @@ class ZaparooClient:
         self._pairing_announced = False
         self.error = None
         self._backoff = BACKOFF_START  # only a usable connection resets the backoff
+        if self._offline_logged:
+            self._offline_logged = False
+            log.info("%s: back online", self.label)
         self.connected = True
         self.tried.set()
         self._state(True)

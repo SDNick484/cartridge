@@ -152,6 +152,8 @@ Cartridge publishes nothing to MQTT or Home Assistant. To track what each MiSTer
 
 Run `cartridge check` first. It is read-only: it validates `devices.yaml` and the settings, tries each device, and checks the database without creating or changing anything, so it is safe to run as any user. Exit code 0 means all good. `cartridge sync` writes the database, so run both as the service user (`su -s /bin/sh cartridge -c '/opt/cartridge/run.sh check'`, and the same with `sync`; add `--device <name>` to sync one device). Running `sync` as root leaves root-owned files the service then can't write.
 
+The service log (`/var/log/cartridge/cartridge.log`) timestamps every line in UTC, so you can see when a device stopped answering. A device that goes offline logs one line, and its retries log nothing unless `LOG_LEVEL=DEBUG`; a second line appears when it comes back. `httpx` request lines (one per artwork miss) are also hidden unless `LOG_LEVEL=DEBUG`.
+
 | You see | Cause and fix |
 |---|---|
 | A card says "offline" or "No answer from Office: is it on and on the network?" | The MiSTer is off or unreachable. Its games stay browsable from cache, but Play is disabled. Check the `host` and `port` in `devices.yaml` and that you can open `http://<mister-ip>:7497/app/`. |

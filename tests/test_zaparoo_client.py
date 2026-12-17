@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import socket
 from collections.abc import AsyncIterator, Callable
 from typing import Any
@@ -120,6 +121,27 @@ async def test_refused_connection_explains_and_recovers(sim: Simulation, client:
     await fake.start()
     await until(lambda: client.connected)
     assert client.error is None
+
+
+async def test_unreachable_device_logs_offline_once_and_back_online_once(
+    sim: Simulation, client: ZaparooClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake = family(sim).fake
+    fake.refuse = True
+    with caplog.at_level(logging.DEBUG, logger="cartridge.zaparoo_client"):
+        await client.start()
+        await client.tried.wait()
+        await until(lambda: sum("still unreachable" in r.getMessage() for r in caplog.records) >= 2)
+        fake.refuse = False
+        await fake.start()
+        await until(lambda: client.connected)
+        await until(lambda: any("back online" in r.getMessage() for r in caplog.records))
+    ours = [r for r in caplog.records if r.name == "cartridge.zaparoo_client" and "Family Room" in r.getMessage()]
+    info = [r.getMessage() for r in ours if r.levelno == logging.INFO and "socket open" not in r.getMessage()]
+    assert len(info) == 2, info
+    assert "isn't running" in info[0] or "No answer" in info[0]
+    assert info[1] == "Family Room: back online"
+    assert all(r.levelno == logging.DEBUG for r in ours if "still unreachable" in r.getMessage())
 
 
 async def test_encryption_means_needs_pairing_then_recovers(sim: Simulation, client: ZaparooClient) -> None:

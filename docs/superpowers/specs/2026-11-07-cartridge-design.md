@@ -491,7 +491,9 @@ sync, at concurrency 2.
    - Sync now: one in flight per device, and at most once a minute.
    - SSE: at most 50 concurrent clients per app.
 7. **Logging.** Logs go to stderr through `logsafe` (IPs and MACs redacted), with no
-   request bodies. Systemd/OpenRC captures them.
+   request bodies. Systemd/OpenRC captures them. Every line starts with a UTC timestamp (ISO 8601, to the
+   second). `httpx` and `httpcore` log at WARNING unless `LOG_LEVEL=DEBUG`. A device that stays unreachable
+   logs once at INFO when it goes offline and once when it is back; the retries in between log at DEBUG.
 8. **Static files.**
    - A strict CSP: `default-src 'self'; img-src 'self' data:; connect-src 'self'`.
    - No inline script, no third-party fonts or CDNs.

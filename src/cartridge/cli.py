@@ -14,6 +14,7 @@ import os
 import signal
 import sqlite3
 import sys
+import time
 from collections.abc import Callable, Coroutine, Generator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -47,9 +48,30 @@ class _Server(uvicorn.Server):
         yield
 
 
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+LOG_DATEFMT = "%Y-%m-%dT%H:%M:%SZ"  # UTC, ISO 8601, to the second
+# Per-request client lines (one "HTTP Request: GET ... 404" per artwork miss) are DEBUG noise at INFO.
+QUIET_CLIENT_LOGGERS = ("httpx", "httpcore")
+UVICORN_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access", "uvicorn.asgi")
+
+
 def _setup_logging(env: Mapping[str, str]) -> None:
-    level = env.get("LOG_LEVEL", "INFO").strip().upper()
-    setup_logging(getattr(logging, level if level in LOG_LEVELS else "INFO"))
+    level_name = env.get("LOG_LEVEL", "INFO").strip().upper()
+    level = getattr(logging, level_name if level_name in LOG_LEVELS else "INFO")
+    # logsafe takes the format as an argument; it has no date format, so the handler's formatter is
+    # set here: UTC, so a line can be matched against the device's clock and the other servers' logs.
+    setup_logging(level, fmt=LOG_FORMAT)
+    for handler in logging.getLogger().handlers:
+        if handler.formatter is not None:
+            handler.formatter.converter = time.gmtime
+            handler.formatter.datefmt = LOG_DATEFMT
+    for name in QUIET_CLIENT_LOGGERS:
+        logging.getLogger(name).setLevel(logging.NOTSET if level <= logging.DEBUG else logging.WARNING)
+    # uvicorn's loggers go to the root handler only, so each line is written once.
+    for name in UVICORN_LOGGERS:
+        logger = logging.getLogger(name)
+        logger.handlers.clear()
+        logger.propagate = True
 
 
 def _stop_event() -> asyncio.Event:
