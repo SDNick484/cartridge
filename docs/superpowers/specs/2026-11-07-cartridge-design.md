@@ -222,6 +222,7 @@ devices:
       url: https://hub.example.com/api/webhook/abc123   # http or https only
       wait_seconds: 0           # 0 to 30: pause after the hook answers, before the game starts
       on_failure: continue      # continue | abort
+    include_systems: []         # optional; system ids to re-admit (see 7.1), e.g. [Script]
   - name: office
     label: Office
     model: MiSTer Pi
@@ -239,6 +240,8 @@ devices:
   skipped silently. No sentence quotes the URL or any value of the block (§9.9).
 - A bad device entry is reported by `check` and on the device card ("misconfigured: …").
   It doesn't stop the other devices from working.
+- `include_systems` is optional: a list of non-blank strings, anything else is an error
+  sentence on the device's card. Ids that the device doesn't have are fine.
 - The device list comes only from this file, never from a request.
 
 ### 6.2 Game identity
@@ -300,6 +303,13 @@ sync_runs(id PK, device, started_at, finished_at, status, seen, added, missing, 
   1. `systems {all: true}` → upsert `systems` and `device_systems.available`. A system is
      available if its launcher exists, even when its media count is 0.
   2. Page `media.search {systems: [s], maxResults: 500, cursor}` per system until done.
+     - Not every indexed system is a game system. A system in the exclusion list
+       (`EXCLUDED_SYSTEMS` in `targets/zaparoo.py`, default `Script`: MiSTer shell scripts under
+       `/media/fat/Scripts/`) is skipped before any `media.search` for it, unless the device's
+       `include_systems` names it. Ids compare without regard to case. Rows already synced from a
+       system that has since become excluded are not seen in the run, so step 3 marks them
+       `present = 0` (nothing is deleted by hand). `launch` applies the same rule (7.3): a stored
+       ref for an excluded system is refused. Reason: section 9.
      - If results don't carry `relativePath`, batch `media.meta {items: [...≤100]}`
        (ASSUMPTION Z-SEARCH-FIELDS).
      - A row's system is `system.id`, else `systemId`.
@@ -376,6 +386,9 @@ Then:
 1. Re-read `media.meta {mediaId}` and take `zapScript`.
    - If `isMissing` is true, return 410 `gone`: "the file is gone from this device; sync
      again".
+   - If the media's system is excluded (§7.1) and the device doesn't list it in
+     `include_systems`, return 409 `blocked` with a sentence that names `include_systems`,
+     before `run` is sent. This covers a ref stored before the upgrade.
    - The stored `media_ref` goes stale when the device reindexes. If `media.meta` reports
      the id unknown, or returns a different `rel_path` than the one stored, Cartridge
      resyncs that device once and retries the lookup by `rel_path`. If the game is still
@@ -560,6 +573,13 @@ sync, at concurrency 2.
      without quoting the line. `PreLaunchHook` keeps the URL out of its `repr`.
    - `cartridge check` validates the block and never calls the URL. The remote app has no
      launch route, so it never sends a hook.
+10. **Not everything Zaparoo indexes is a game.** The LAN app has no login by design, so a
+    Play button is a command anyone on the LAN can run on the device. Zaparoo indexes MiSTer
+    shell scripts as the system `Script`, and running one (an updater, say) is outside
+    "browse and launch games" and outside what a household member expects a tile to do.
+    Those systems are excluded by default, in the catalog and again at launch (§7.1, §7.3),
+    and a device opts back in with `include_systems`. The remote app can't launch, so it
+    needs no change.
 
 ---
 

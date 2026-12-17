@@ -10,6 +10,8 @@ Notes on behaviour worth knowing:
   from before a reindex is caught as stale.
 - Some arcade subsystem rows (CPS1, CPS2, ...) carry no ``relativePath``: they are a second listing of a file
   that is also indexed under ``Arcade``. ``catalog`` leaves them out once it has seen the twin.
+- Systems in ``EXCLUDED_SYSTEMS`` (MiSTer scripts) are neither listed by ``catalog`` nor launched by ``launch``,
+  unless the device config lists them in ``include_systems``.
 - Zaparoo errors during ``catalog``/``history``/``systems`` propagate: a half-read catalog must fail the sync.
 """
 
@@ -64,6 +66,9 @@ SEARCH_PAGE = 500
 META_BATCH = 100
 STOP_WAIT = 5.0  # ASSUMPTION Z-STOP-MENU: stop is followed by media.stopped (or an empty media.active) this fast
 STOP_POLL = 0.5
+# Systems Zaparoo indexes that aren't games (MiSTer shell scripts); lower case, compared without regard to case.
+# A device re-admits one with `include_systems` (spec 7.1, 9).
+EXCLUDED_SYSTEMS = frozenset({"script"})
 
 
 class ZaparooTarget:
@@ -75,6 +80,7 @@ class ZaparooTarget:
         self.platform = config.platform
         self._label = config.label
         self._strip = config.strip_prefixes
+        self._excluded = EXCLUDED_SYSTEMS - {s.lower() for s in config.include_systems}
         self._client = client or ZaparooClient(config.label, config.host, config.port, setup_hint=SETUP_HINT)
         self._listeners: list[Callable[[TargetEvent], None]] = []
         self._now_playing: NowPlaying | None = None
@@ -217,7 +223,7 @@ class ZaparooTarget:
         unlisted: list[tuple[str, str]] = []  # (system id, normalized path) of rows with no usable relative path
         systems = (await self._read("systems", {"all": True})).get("systems") or []
         for system in systems:
-            if int(system.get("mediaCount") or 0) <= 0:
+            if int(system.get("mediaCount") or 0) <= 0 or str(system["id"]).lower() in self._excluded:
                 continue
             cursor: str | None = None
             while True:
@@ -340,6 +346,11 @@ class ZaparooTarget:
             raise LaunchTimeout(f"{label} didn't answer in time; try again.") from None
         except ZaparooUnavailable:
             raise self._offline() from None
+        if self._is_excluded(media):  # a ref from before the upgrade, or from a config that has since changed
+            raise Blocked(
+                f"{label} lists this as a script, not a game, and Cartridge doesn't launch scripts. "
+                "To allow them, add the system to include_systems for this device in devices.yaml."
+            )
         if ref.rel_path not in self._current_rel_paths(media):
             raise stale
         if media.get("isMissing"):
@@ -360,6 +371,12 @@ class ZaparooTarget:
             raise LaunchTimeout(f"{label} didn't confirm the launch in time; it may still be starting.") from None
         except ZaparooUnavailable:
             raise self._offline() from None
+
+    def _is_excluded(self, media: dict[str, Any]) -> bool:
+        """Whether a ``media.meta`` answer is of an excluded system (else judged by its relativePath prefix)."""
+        relative = media.get("relativePath")
+        first = relative.partition("/")[0] if isinstance(relative, str) else ""
+        return (_meta_system(media) or first).lower() in self._excluded
 
     def _current_rel_paths(self, media: dict[str, Any]) -> set[str | None]:
         """The rel_path(s) a ``media.meta`` answer stands for, to compare with the one a ref was issued for.

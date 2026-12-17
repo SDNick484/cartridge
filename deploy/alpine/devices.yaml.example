@@ -19,6 +19,9 @@ devices:
     #  url: https://hub.example.com/api/webhook/abc123   # http or https only
     #  wait_seconds: 0        # 0 to 30: pause after the hook answers, before the game starts
     #  on_failure: continue   # continue | abort
+    # Systems Cartridge leaves out by default (MiSTer scripts, id Script) that you want in the catalog
+    # (README, "Device config"):
+    #include_systems: [Script]
   - name: office
     label: Office
     model: MiSTer

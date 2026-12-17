@@ -657,3 +657,72 @@ async def test_launch_stale_check_without_a_system_in_the_meta_answer(sim: Simul
     assert t._current_rel_paths(media) == {"SNES/Sub/a.sfc", "Sub/a.sfc"}  # either reading may match the ref
     assert t._current_rel_paths({**media, "title": {"system": {"id": "SNES"}}}) == {"Sub/a.sfc"}
     assert t._current_rel_paths({**media, "system": {"id": "Genesis"}}) == {"SNES/Sub/a.sfc"}
+
+
+# --- systems that aren't games (MiSTer scripts) -----------------------------------------------------------------
+
+
+async def shelf(sim: Simulation) -> SimDevice:
+    return await sim.add("script_shelf")
+
+
+def searched_systems(dev: SimDevice) -> list[str]:
+    return [s for meth, p in dev.fake.received if meth == "media.search" for s in p["systems"]]
+
+
+async def test_catalog_leaves_scripts_out_and_never_searches_them(sim: Simulation, make: Make) -> None:
+    dev = await shelf(sim)
+    entries = await collect(await online(make(dev)))
+    assert [e.title for e in entries] == ["ActRaiser"]
+    assert searched_systems(dev) == ["SNES"]
+
+
+async def test_include_systems_re_admits_a_system_without_regard_to_case(sim: Simulation, make: Make) -> None:
+    dev = await shelf(sim)
+    entries = await collect(await online(make(dev, include_systems=("script",))))
+    assert {e.title for e in entries} == {"ActRaiser", "update_all"}
+    assert searched_systems(dev) == ["SNES", "Script"]
+
+
+async def test_excluded_system_id_matches_without_regard_to_case(sim: Simulation, make: Make) -> None:
+    dev = await shelf(sim)
+    next(s for s in dev.fake.systems if s["id"] == "Script")["id"] = "SCRIPT"
+    for m in dev.fake.media:
+        if m["system"]["id"] == "Script":
+            m["system"]["id"] = "SCRIPT"
+    entries = await collect(await online(make(dev)))
+    assert [e.title for e in entries] == ["ActRaiser"]
+    assert searched_systems(dev) == ["SNES"]
+
+
+async def test_launch_refuses_a_script_ref_and_never_runs_it(sim: Simulation, make: Make) -> None:
+    dev = await shelf(sim)
+    # A ref stored before the upgrade, when scripts were synced like games.
+    admitting = await online(make(dev, include_systems=("Script",)))
+    ref = next(e.ref for e in await collect(admitting) if e.title == "update_all")
+    t = await online(make(dev))
+    with pytest.raises(Blocked, match="include_systems") as info:
+        await t.launch(ref)
+    assert "Script Shelf" in str(info.value) and "script" in str(info.value)
+    assert "run" not in dev.fake.methods
+
+
+async def test_launch_allows_a_script_when_included(sim: Simulation, make: Make) -> None:
+    dev = await shelf(sim)
+    t = await online(make(dev, include_systems=("Script",)))
+    ref = next(e.ref for e in await collect(t) if e.title == "update_all")
+    await t.launch(ref)
+    assert dev.fake.methods[-1] == "run"
+
+
+async def test_launch_refuses_a_script_when_meta_names_no_system(sim: Simulation, make: Make) -> None:
+    dev = await shelf(sim)
+    ref = next(
+        e.ref for e in await collect(await online(make(dev, include_systems=("Script",)))) if e.title == "update_all"
+    )
+    t = await online(make(dev))
+    original = dev.fake._meta_of
+    dev.fake._meta_of = lambda m: {k: v for k, v in original(m).items() if k != "title"}  # type: ignore[method-assign]
+    with pytest.raises(Blocked):
+        await t.launch(ref)
+    assert "run" not in dev.fake.methods

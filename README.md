@@ -57,6 +57,8 @@ Validation: `name` is 1 to 32 characters from `a-z0-9-` and unique; `host` is an
 
 **`pre_launch`** is optional: a webhook Cartridge calls just before each launch on that device. See [Pre-launch hook](#pre-launch-hook).
 
+**`include_systems`** is optional, a list of Zaparoo system ids. Zaparoo indexes MiSTer shell scripts (under `/media/fat/Scripts/`) as a system with the id `Script`, and a Play button on one would run a script on the device, so Cartridge leaves that system out of the catalog and refuses to launch it. List `Script` here to bring it back for that device: `include_systems: [Script]`. Ids are compared without regard to case, and an id the device doesn't have is ignored. After you change it, restart Cartridge and sync: scripts you excluded show up as no longer present on the next sync, and the games of a system you add appear.
+
 **`LAN_HOSTS`** (a setting, below) is a guard against DNS rebinding: the LAN app answers only requests whose `Host` header is on its allow-list, ignoring case and port. With a wildcard bind (`0.0.0.0`) the default list includes `localhost`, the machine's own addresses and its hostname (also as `<hostname>.local`), so `http://192.0.2.20:8770/` and `http://cartridge.local:8770/` just work. With a specific bind address the list is that address plus the same names. If you reach Cartridge by any other name (a DNS alias, a reverse proxy name on your LAN), set `LAN_HOSTS` to a comma-separated list of every name you use, for example `LAN_HOSTS=cartridge.lan,192.0.2.20`. Setting it replaces the default list.
 
 ## Deploy on Alpine
