@@ -9,6 +9,7 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from cartridge.access import AccessPolicy, AccessVerifier
+from cartridge.ids import strip_system_prefix
 
 TEAM = "team.cloudflareaccess.com"
 AUD = "aud-tag"
@@ -56,3 +57,8 @@ async def wait_for(predicate: Callable[[], bool]) -> None:
             return
         await asyncio.sleep(0.01)
     raise AssertionError("condition never became true")
+
+
+def rel_path_of(media: dict[str, Any]) -> str:
+    """The rel_path Cartridge derives from a simulator row: its relativePath without the `<system id>/` segment."""
+    return strip_system_prefix(media["relativePath"], media["system"]["id"])

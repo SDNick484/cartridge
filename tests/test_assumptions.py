@@ -29,9 +29,13 @@ ASSUMPTIONS: tuple[tuple[str, str], ...] = (
     ("Z-ENDPOINT", "`ws://<host>:7497/api/v0.1`, string ids, `ping` answered with `pong`"),
     (
         "Z-SEARCH-FIELDS",
-        "`media.search` results carry `mediaId`, `name`, `systemId`, `path` (and maybe `relativePath`)",
+        "`media.search` results carry `mediaId`, `name`, `system.id` and `path`, "
+        "and `relativePath` except for arcade subsystem rows",
     ),
-    ("C-RELPATH", "`relativePath` is system-folder-relative and identical across devices on one share"),
+    (
+        "C-RELPATH",
+        "`relativePath` is `<system id>/<path inside the system folder>` and identical across devices on one share",
+    ),
     ("Z-RUN-WAITS", "`run` returns after the launch, within 30 s"),
     ("Z-STOP-MENU", "`stop` returns the MiSTer to the menu and `media.stopped` follows"),
     ("Z-HISTORY-PATH", "`media.history.mediaPath` and `media.active.mediaPath` equal the indexed path"),

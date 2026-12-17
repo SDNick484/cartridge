@@ -4,9 +4,12 @@ Notes on behaviour worth knowing:
 - ``media.started`` may arrive before or after the ``run`` reply (not guaranteed), so now-playing is
   driven only by notifications and ``media.active``, never by the reply. A generation counter stops a
   slow ``media.active`` read from overwriting a newer notification.
-- A game's ``rel_path`` comes from Core's ``relativePath``, or from the absolute path when the device
-  config says its share is mounted elsewhere (``strip_prefixes``). ``launch`` recomputes it from
-  ``media.meta`` and compares, so a ref from before a reindex is caught as stale.
+- A game's ``rel_path`` comes from Core's ``relativePath`` (minus its leading ``<system id>/`` segment, so it
+  is relative to the system folder), or from the absolute path when the device config says its share is
+  mounted elsewhere (``strip_prefixes``). ``launch`` recomputes it from ``media.meta`` and compares, so a ref
+  from before a reindex is caught as stale.
+- Some arcade subsystem rows (CPS1, CPS2, ...) carry no ``relativePath``: they are a second listing of a file
+  that is also indexed under ``Arcade``. ``catalog`` leaves them out once it has seen the twin.
 - Zaparoo errors during ``catalog``/``history``/``systems`` propagate: a half-read catalog must fail the sync.
 """
 
@@ -21,7 +24,7 @@ from pathlib import PurePosixPath
 from typing import Any, Literal
 
 from ..config import DeviceConfig
-from ..ids import normalize_rel_path, rel_path_from_abs
+from ..ids import normalize_rel_path, rel_path_from_abs, strip_system_prefix
 from ..tasks import stop_task
 from ..zaparoo_client import (
     RUN_TIMEOUT,
@@ -197,16 +200,21 @@ class ZaparooTarget:
             for s in systems
         ]
 
-    def _rel_path(self, abs_path: str, relative: object) -> str | None:
+    def _rel_path(self, abs_path: str, relative: object, system_id: str | None) -> str | None:
         # Configured prefixes override relativePath outright: mixing the two would split one game's id (spec 6.2).
         if self._strip:
             return rel_path_from_abs(abs_path, self._strip) or None
         if isinstance(relative, str) and relative:
-            return normalize_rel_path(relative) or None
+            # ASSUMPTION C-RELPATH: relativePath is `<system id>/<path inside the system folder>`
+            if system_id is None:
+                return normalize_rel_path(relative) or None
+            return strip_system_prefix(relative, system_id) or None
         return None
 
     async def catalog(self) -> AsyncIterator[CatalogEntry]:
         skipped = usable = 0
+        listed: dict[str, set[str]] = {}  # normalized path -> the systems it was yielded under
+        unlisted: list[tuple[str, str]] = []  # (system id, normalized path) of rows with no usable relative path
         systems = (await self._read("systems", {"all": True})).get("systems") or []
         for system in systems:
             if int(system.get("mediaCount") or 0) <= 0:
@@ -221,15 +229,16 @@ class ZaparooTarget:
                 relatives = await self._relative_paths(rows)
                 for row in rows:
                     abs_path = str(row.get("path") or "")
-                    rel = self._rel_path(abs_path, relatives.get(row["mediaId"]))
+                    sys_id = _row_system(row) or str(system["id"])
+                    rel = self._rel_path(abs_path, relatives.get(row["mediaId"]), sys_id)
+                    key = normalize_rel_path(abs_path)
                     if rel is None:
-                        skipped += 1
+                        unlisted.append((sys_id, key))
                         continue
                     usable += 1
-                    # ASSUMPTION Z-SEARCH-FIELDS: the system is `systemId` or `system.id`
-                    sys_id = row.get("systemId") or (row.get("system") or {}).get("id") or system["id"]
+                    listed.setdefault(key, set()).add(sys_id)
                     yield CatalogEntry(
-                        system_id=str(sys_id),
+                        system_id=sys_id,
                         title=str(row.get("name") or PurePosixPath(rel).stem),
                         rel_path=rel,
                         abs_path=abs_path,
@@ -238,6 +247,20 @@ class ZaparooTarget:
                 cursor = (result.get("pagination") or {}).get("nextCursor")
                 if not cursor:
                     break
+        # Systems come in the order Core lists them, so a subsystem row can precede its twin: decide only now.
+        aliases = 0
+        for sys_id, key in unlisted:
+            if key and listed.get(key, set()) - {sys_id}:
+                aliases += 1
+            else:
+                skipped += 1
+        if aliases:
+            log.info(
+                "%s: %d rows are a second listing of a file already listed under another system "
+                "(arcade subsystems); left out",
+                self._label,
+                aliases,
+            )
         if skipped and not usable:
             raise TargetError(
                 f"{self._label} reported {skipped} games but none had a usable path; "
@@ -317,7 +340,7 @@ class ZaparooTarget:
             raise LaunchTimeout(f"{label} didn't answer in time; try again.") from None
         except ZaparooUnavailable:
             raise self._offline() from None
-        if self._rel_path(str(media.get("path") or ""), media.get("relativePath")) != ref.rel_path:
+        if ref.rel_path not in self._current_rel_paths(media):
             raise stale
         if media.get("isMissing"):
             raise Gone(f"The file is gone from {label}; sync again.")
@@ -337,6 +360,19 @@ class ZaparooTarget:
             raise LaunchTimeout(f"{label} didn't confirm the launch in time; it may still be starting.") from None
         except ZaparooUnavailable:
             raise self._offline() from None
+
+    def _current_rel_paths(self, media: dict[str, Any]) -> set[str | None]:
+        """The rel_path(s) a ``media.meta`` answer stands for, to compare with the one a ref was issued for.
+
+        With the row's system id known it is exactly one. When ``media.meta`` doesn't say which system the row
+        belongs to, both readings of ``relativePath`` are accepted: as sent, and without its first segment.
+        """
+        path, relative = str(media.get("path") or ""), media.get("relativePath")
+        system_id = _meta_system(media)
+        if system_id is not None or self._strip:
+            return {self._rel_path(path, relative, system_id)}
+        as_sent = self._rel_path(path, relative, None)
+        return {as_sent, (as_sent or "").partition("/")[2] or None}
 
     def _offline(self) -> Offline:
         if self._client.needs_pairing:
@@ -382,6 +418,24 @@ class ZaparooTarget:
             raise self._offline() from None
         except ZaparooError:
             raise LaunchFailed(f"{label} couldn't return to its menu; the server log has details.") from None
+
+
+def _row_system(row: dict[str, Any]) -> str | None:
+    """The system id of a media.search row: ``system.id``, as seen on hardware, else ``systemId``."""
+    # ASSUMPTION Z-SEARCH-FIELDS: rows carry the system as `system.id`, not `systemId`
+    system = row.get("system")
+    found = system.get("id") if isinstance(system, dict) else None
+    return str(found or row.get("systemId") or "") or None
+
+
+def _meta_system(media: dict[str, Any]) -> str | None:
+    """The system id in a media.meta answer, if it says (flat, or under ``title``); None otherwise."""
+    title = media.get("title")
+    for holder in (media, title if isinstance(title, dict) else {}):
+        found = _row_system(holder)
+        if found:
+            return found
+    return None
 
 
 def _now_playing(active: object) -> NowPlaying | None:

@@ -12,6 +12,7 @@ from cartridge.registry import DeviceRegistry
 from cartridge.sim.harness import Simulation
 from cartridge.targets.base import CatalogEntry, SystemAvailability, TargetRef
 from tests.conftest import family
+from tests.helpers import rel_path_of
 
 pytestmark = pytest.mark.anyio
 
@@ -74,7 +75,7 @@ async def test_present_flips(sim: Simulation, db: Database, registry: DeviceRegi
     gone = family(sim).fake.media.pop()
     result = await cat.sync("family-room")
     assert result.missing == 1
-    gid = game_id(gone["system"]["id"], gone["relativePath"])
+    gid = game_id(gone["system"]["id"], rel_path_of(gone))
     rows = media_rows(db, "family-room")
     assert rows[gid][1] is False
     assert sum(1 for _, p in rows.values() if p) == len(family(sim).fake.media)
@@ -230,7 +231,7 @@ async def test_backwards_clock_still_flips_unseen(sim: Simulation, db: Database,
     gone = family(sim).fake.media.pop()
     result = await cat.sync("family-room")
     assert result.status == "ok" and result.missing == 1
-    assert media_rows(db, "family-room")[game_id(gone["system"]["id"], gone["relativePath"])][1] is False
+    assert media_rows(db, "family-room")[game_id(gone["system"]["id"], rel_path_of(gone))][1] is False
 
 
 async def test_joining_via_sync_now_takes_no_token(sim: Simulation, db: Database, registry: DeviceRegistry) -> None:

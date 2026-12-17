@@ -36,69 +36,117 @@
   "media": [
     {
       "mediaId": 101,
+      "titleId": 101,
       "name": "Super Metroid",
       "system": {
         "id": "SNES",
         "name": "Super Nintendo"
       },
       "path": "/media/fat/games/SNES/Super Metroid (USA).sfc",
-      "relativePath": "Super Metroid (USA).sfc",
-      "zapScript": "SNES/Super Metroid (USA).sfc"
+      "relativePath": "SNES/Super Metroid (USA).sfc",
+      "zapScript": "SNES/Super Metroid (USA).sfc",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "sfc",
+          "type": "extension"
+        }
+      ]
     },
     {
       "mediaId": 102,
+      "titleId": 102,
       "name": "Donkey Kong Country",
       "system": {
         "id": "SNES",
         "name": "Super Nintendo"
       },
       "path": "/media/fat/games/SNES/Donkey Kong Country (USA).sfc",
-      "relativePath": "Donkey Kong Country (USA).sfc",
-      "zapScript": "SNES/Donkey Kong Country (USA).sfc"
+      "relativePath": "SNES/Donkey Kong Country (USA).sfc",
+      "zapScript": "SNES/Donkey Kong Country (USA).sfc",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "sfc",
+          "type": "extension"
+        }
+      ]
     },
     {
       "mediaId": 103,
+      "titleId": 103,
       "name": "Gunstar Heroes",
       "system": {
         "id": "Genesis",
         "name": "Genesis"
       },
       "path": "/media/fat/games/Genesis/Gunstar Heroes (USA).md",
-      "relativePath": "Gunstar Heroes (USA).md",
-      "zapScript": "Genesis/Gunstar Heroes (USA).md"
+      "relativePath": "Genesis/Gunstar Heroes (USA).md",
+      "zapScript": "Genesis/Gunstar Heroes (USA).md",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "md",
+          "type": "extension"
+        }
+      ]
     },
     {
       "mediaId": 104,
+      "titleId": 104,
       "name": "Sonic the Hedgehog",
       "system": {
         "id": "Genesis",
         "name": "Genesis"
       },
       "path": "/media/fat/games/Genesis/Sonic the Hedgehog (USA, Europe).md",
-      "relativePath": "Sonic the Hedgehog (USA, Europe).md",
-      "zapScript": "Genesis/Sonic the Hedgehog (USA, Europe).md"
+      "relativePath": "Genesis/Sonic the Hedgehog (USA, Europe).md",
+      "zapScript": "Genesis/Sonic the Hedgehog (USA, Europe).md",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "md",
+          "type": "extension"
+        }
+      ]
     },
     {
       "mediaId": 105,
+      "titleId": 105,
       "name": "Façade & Friends: Part II",
       "system": {
         "id": "SNES",
         "name": "Super Nintendo"
       },
       "path": "/media/fat/games/SNES/Façade & Friends - Part II (USA).sfc",
-      "relativePath": "Façade & Friends - Part II (USA).sfc",
-      "zapScript": "SNES/Façade & Friends - Part II (USA).sfc"
+      "relativePath": "SNES/Façade & Friends - Part II (USA).sfc",
+      "zapScript": "SNES/Façade & Friends - Part II (USA).sfc",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "sfc",
+          "type": "extension"
+        }
+      ]
     },
     {
       "mediaId": 106,
+      "titleId": 106,
       "name": "Contra",
       "system": {
         "id": "NES",
         "name": "NES"
       },
       "path": "/media/fat/games/NES/Contra (USA).nes",
-      "relativePath": "Contra (USA).nes",
-      "zapScript": "NES/Contra (USA).nes"
+      "relativePath": "NES/Contra (USA).nes",
+      "zapScript": "NES/Contra (USA).nes",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "nes",
+          "type": "extension"
+        }
+      ]
     }
   ],
   "history": [

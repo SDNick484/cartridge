@@ -1,0 +1,150 @@
+{
+  "name": "Arcade Cabinet",
+  "model": "MiSTer FPGA",
+  "systems": [
+    {
+      "id": "SNES",
+      "name": "Super Nintendo",
+      "manufacturer": "Nintendo",
+      "releaseDate": "1990-11-21"
+    },
+    {
+      "id": "CPS1",
+      "name": "Capcom Play System",
+      "manufacturer": "Capcom"
+    },
+    {
+      "id": "Arcade",
+      "name": "Arcade"
+    }
+  ],
+  "launchers": [
+    {
+      "id": "snes",
+      "systemId": "SNES",
+      "available": true
+    },
+    {
+      "id": "arcade",
+      "systemId": "Arcade",
+      "available": true
+    }
+  ],
+  "media": [
+    {
+      "mediaId": 201,
+      "titleId": 201,
+      "name": "ActRaiser",
+      "system": {
+        "id": "SNES",
+        "name": "Super Nintendo"
+      },
+      "path": "/media/fat/games/SNES/NAS/ActRaiser (USA).zip/ActRaiser (USA).sfc",
+      "relativePath": "SNES/NAS/ActRaiser (USA).zip/ActRaiser (USA).sfc",
+      "zapScript": "SNES/NAS/ActRaiser (USA).zip/ActRaiser (USA).sfc",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "sfc",
+          "type": "extension"
+        }
+      ]
+    },
+    {
+      "mediaId": 202,
+      "titleId": 202,
+      "name": "Street Fighter II",
+      "system": {
+        "id": "Arcade",
+        "name": "Arcade"
+      },
+      "path": "/media/fat/_Arcade/Street Fighter II.mra",
+      "relativePath": "Arcade/Street Fighter II.mra",
+      "zapScript": "Arcade/Street Fighter II.mra",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "mra",
+          "type": "extension"
+        }
+      ]
+    },
+    {
+      "mediaId": 203,
+      "titleId": 203,
+      "name": "Ghouls'n Ghosts",
+      "system": {
+        "id": "Arcade",
+        "name": "Arcade"
+      },
+      "path": "/media/fat/_Arcade/Ghouls'n Ghosts.mra",
+      "relativePath": "Arcade/Ghouls'n Ghosts.mra",
+      "zapScript": "Arcade/Ghouls'n Ghosts.mra",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "mra",
+          "type": "extension"
+        }
+      ]
+    },
+    {
+      "mediaId": 204,
+      "titleId": 204,
+      "name": "Pac-Man",
+      "system": {
+        "id": "Arcade",
+        "name": "Arcade"
+      },
+      "path": "/media/fat/_Arcade/Pac-Man.mra",
+      "relativePath": "Arcade/Pac-Man.mra",
+      "zapScript": "Arcade/Pac-Man.mra",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "mra",
+          "type": "extension"
+        }
+      ]
+    },
+    {
+      "mediaId": 205,
+      "titleId": 205,
+      "name": "Street Fighter II",
+      "system": {
+        "id": "CPS1",
+        "name": "Capcom Play System",
+        "manufacturer": "Capcom"
+      },
+      "path": "/media/fat/_Arcade/Street Fighter II.mra",
+      "zapScript": "CPS1/Street Fighter II.mra",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "mra",
+          "type": "extension"
+        }
+      ]
+    },
+    {
+      "mediaId": 206,
+      "titleId": 206,
+      "name": "Ghouls'n Ghosts",
+      "system": {
+        "id": "CPS1",
+        "name": "Capcom Play System",
+        "manufacturer": "Capcom"
+      },
+      "path": "/media/fat/_Arcade/Ghouls'n Ghosts.mra",
+      "zapScript": "CPS1/Ghouls'n Ghosts.mra",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "mra",
+          "type": "extension"
+        }
+      ]
+    }
+  ],
+  "history": []
+}

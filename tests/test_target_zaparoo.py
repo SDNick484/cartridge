@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
@@ -6,7 +7,7 @@ import pytest
 
 from cartridge import zaparoo_client as zc
 from cartridge.config import DeviceConfig
-from cartridge.ids import normalize_rel_path
+from cartridge.ids import game_id, normalize_rel_path
 from cartridge.sim.fake_zaparoo import RpcError
 from cartridge.sim.harness import SimDevice, Simulation
 from cartridge.targets import zaparoo as zt
@@ -26,6 +27,7 @@ from cartridge.targets.base import (
 from cartridge.targets.zaparoo import ZaparooTarget
 
 from .conftest import family, office
+from .helpers import rel_path_of
 
 pytestmark = pytest.mark.anyio
 
@@ -90,7 +92,7 @@ async def test_catalog_pages_and_yields_every_item(sim: Simulation, make: Make) 
     by_id = {int(e.ref.token): e for e in entries}
     for m in fake.media:
         e = by_id[m["mediaId"]]
-        assert e.rel_path == normalize_rel_path(m["relativePath"])
+        assert e.rel_path == rel_path_of(m)
         assert e.abs_path == m["path"]
         assert e.title == m["name"]
         assert e.system_id == m["system"]["id"]
@@ -104,7 +106,7 @@ async def test_catalog_falls_back_to_meta_batch(sim: Simulation, make: Make, mon
     fake.search_relative_path = False
     t = await online(make(family(sim)))
     entries = await collect(t)
-    assert {e.rel_path for e in entries} == {normalize_rel_path(m["relativePath"]) for m in fake.media}
+    assert {e.rel_path for e in entries} == {rel_path_of(m) for m in fake.media}
     batches = [p["items"] for meth, p in fake.received if meth == "media.meta"]
     assert batches and all(0 < len(b) <= 4 for b in batches)
     assert sum(len(b) for b in batches) == len(fake.media)
@@ -535,3 +537,123 @@ async def test_needs_pairing_state_gives_pairing_sentence_on_reads_and_launch(si
     assert "Family Room" in str(launch_err.value) and "pairing" in str(launch_err.value)
     with pytest.raises(Offline, match="pairing"):
         await t.return_to_menu()
+
+
+# --- the real row shape: system-id prefix on relativePath, arcade subsystem aliases ------------------------------
+
+
+async def arcade(sim: Simulation) -> SimDevice:
+    return await sim.add("arcade_cabinet")
+
+
+def keyed(entries: list[CatalogEntry]) -> set[tuple[str, str, str]]:
+    return {(e.system_id, e.rel_path, game_id(e.system_id, e.rel_path)) for e in entries}
+
+
+async def test_relative_path_prefix_dropped_and_both_routes_agree(sim: Simulation, make: Make) -> None:
+    dev = await arcade(sim)
+    assert any(m["relativePath"].startswith("SNES/NAS/") for m in dev.fake.media if "relativePath" in m)
+    via_device = await collect(await online(make(dev)))
+    via_strip = await collect(await online(make(dev, strip_prefixes=("/media/fat/games",))))
+    act = next(e for e in via_device if e.title == "ActRaiser")
+    assert act.rel_path == "NAS/ActRaiser (USA).zip/ActRaiser (USA).sfc"  # not "SNES/NAS/..."
+    snes = {k for k in keyed(via_device) if k[0] == "SNES"}
+    assert snes == keyed(via_strip)  # strip_prefixes reads only the games folder, which is where SNES lives
+    assert len(snes) == 1
+
+
+async def test_both_routes_agree_on_the_family_library(sim: Simulation, make: Make) -> None:
+    dev = family(sim)
+    assert keyed(await collect(await online(make(dev)))) == keyed(
+        await collect(await online(make(dev, strip_prefixes=("/media/fat/games",))))
+    )
+
+
+async def test_relative_path_without_prefix_is_accepted(sim: Simulation, make: Make) -> None:
+    fake = family(sim).fake
+    expected = keyed(await collect(await online(make(family(sim)))))
+    for m in fake.media:
+        m["relativePath"] = rel_path_of(m)
+    assert keyed(await collect(await online(make(family(sim))))) == expected
+
+
+async def test_prefix_of_another_system_is_kept(sim: Simulation, make: Make) -> None:
+    fake = family(sim).fake
+    snes = next(m for m in fake.media if m["system"]["id"] == "SNES")
+    snes["relativePath"] = "Genesis/Odd.sfc"
+    entry = next(e for e in await collect(await online(make(family(sim)))) if e.ref.token == str(snes["mediaId"]))
+    assert entry.rel_path == "Genesis/Odd.sfc"
+
+
+def test_row_system_prefers_system_id_over_the_flat_key() -> None:
+    assert zt._row_system({"system": {"id": "SNES"}, "systemId": "NES"}) == "SNES"
+    assert zt._row_system({"system": {"id": ""}, "systemId": "NES"}) == "NES"
+    assert zt._row_system({"systemId": "NES"}) == "NES"
+    assert zt._row_system({"system": "SNES"}) is None
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_arcade_subsystem_rows_are_aliases_not_skips(
+    sim: Simulation, make: Make, caplog: pytest.LogCaptureFixture, reverse: bool
+) -> None:
+    dev = await arcade(sim)
+    if reverse:  # the twin may come before or after the alias: the walk order must not matter
+        dev.fake.systems.reverse()
+    caplog.set_level(logging.INFO, logger="cartridge.targets.zaparoo")
+    entries = await collect(await online(make(dev)))
+    paths = [e.abs_path for e in entries]
+    assert len(paths) == len(set(paths)) == 4  # ActRaiser and the three Arcade files, each listed once
+    assert {e.system_id for e in entries} == {"SNES", "Arcade"}  # nothing under CPS1
+    assert "no usable relative path" not in caplog.text
+    assert caplog.text.count("second listing") == 1 and "2 rows are a second listing" in caplog.text
+    assert all(r.levelno == logging.INFO for r in caplog.records if "second listing" in r.getMessage())
+
+
+async def test_arcade_aliases_with_the_meta_fallback(
+    sim: Simulation, make: Make, caplog: pytest.LogCaptureFixture
+) -> None:
+    dev = await arcade(sim)
+    dev.fake.search_relative_path = False  # media.meta has no relativePath for the subsystem rows either
+    entries = await collect(await online(make(dev)))
+    assert len(entries) == 4 and "no usable relative path" not in caplog.text
+
+
+async def test_alias_without_its_twin_is_still_skipped(
+    sim: Simulation, make: Make, caplog: pytest.LogCaptureFixture
+) -> None:
+    dev = await arcade(sim)
+    ghouls = next(m for m in dev.fake.media if m["system"]["id"] == "Arcade" and m["name"].startswith("Ghouls"))
+    dev.fake.media.remove(ghouls)  # its CPS1 row now has no other listing
+    caplog.set_level(logging.INFO, logger="cartridge.targets.zaparoo")
+    entries = await collect(await online(make(dev)))
+    assert len(entries) == 3
+    assert "skipped 1 games with no usable relative path" in caplog.text
+    assert "1 rows are a second listing" in caplog.text
+
+
+async def test_system_with_no_paths_and_no_twin_raises(sim: Simulation, make: Make) -> None:
+    dev = await arcade(sim)
+    dev.fake.media[:] = [m for m in dev.fake.media if m["system"]["id"] == "CPS1"]
+    with pytest.raises(TargetError) as info:
+        await collect(await online(make(dev)))
+    assert str(info.value) == (
+        "Arcade Cabinet reported 2 games but none had a usable path; check strip_prefixes in devices.yaml (see README)."
+    )
+
+
+async def test_launch_of_an_arcade_game_passes_the_stale_check(sim: Simulation, make: Make) -> None:
+    dev = await arcade(sim)
+    t = await online(make(dev))
+    entry = next(e for e in await collect(t) if e.system_id == "Arcade" and e.title == "Street Fighter II")
+    assert entry.rel_path == "Street Fighter II.mra"
+    await t.launch(entry.ref)
+    assert dev.fake.methods[-2:] == ["media.meta", "run"]
+    assert dev.fake.active and dev.fake.active["mediaPath"] == "/media/fat/_Arcade/Street Fighter II.mra"
+
+
+async def test_launch_stale_check_without_a_system_in_the_meta_answer(sim: Simulation, make: Make) -> None:
+    t = make(family(sim))
+    media = {"path": "/media/fat/games/SNES/Sub/a.sfc", "relativePath": "SNES/Sub/a.sfc"}
+    assert t._current_rel_paths(media) == {"SNES/Sub/a.sfc", "Sub/a.sfc"}  # either reading may match the ref
+    assert t._current_rel_paths({**media, "title": {"system": {"id": "SNES"}}}) == {"Sub/a.sfc"}
+    assert t._current_rel_paths({**media, "system": {"id": "Genesis"}}) == {"SNES/Sub/a.sfc"}

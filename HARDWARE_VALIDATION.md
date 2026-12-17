@@ -34,23 +34,23 @@ Observed 2026-12-16: **verified**. The text `ping` was answered with `pong`, and
 
 ## `Z-SEARCH-FIELDS`: media.search result shape
 
-Claim: `media.search` results carry `mediaId`, `name`, `systemId` (or `system.id`) and `path`, and maybe `relativePath`.
+Claim: `media.search` results carry `mediaId`, `name`, `system.id` and `path`, and `relativePath` except for arcade subsystem rows.
 
 1. Send `{"jsonrpc":"2.0","id":"1","method":"media.search","params":{"query":"a","maxResults":5}}`.
 2. Inspect the objects in the result.
 
-Expected: each carries `mediaId`, `name`, a system identifier (as `systemId` or `system.id`) and `path`. Note whether `relativePath` is present. After a sync the Cartridge grid lists the library with correct titles and systems, with nothing missing.
+Expected: each carries `mediaId`, `name`, `system.id` and `path`, and `relativePath` unless the row belongs to an arcade subsystem (CPS1, CPS2, and so on). After a sync the Cartridge grid lists the library with correct titles and systems, with nothing missing, the sync log has no "skipped" warning, and it has one line counting the arcade rows left out as a second listing of an `Arcade` file.
 
 Observed 2026-12-16: **the claim needs correcting; still unverified**. Every row carried `mediaId`, `name`, `path` and a nested `system` object with `id`; no row carried `systemId`. Rows also carried `titleId`, `zapScript`, `hasCover` and `tags`. `relativePath` was present on 6062 of 7011 rows and absent on the 949 rows of twelve arcade subsystems (for example `CPS1` and `CPS2`), whose `path` is an `.mra` file that is also listed, with a `relativePath`, under `Arcade`. `media.meta` had no `relativePath` for those rows either. Cartridge's sync logged them as skipped. Nobody compared the grid against the library title by title.
 
 ## `C-RELPATH`: relative paths across devices
 
-Claim: `relativePath` is relative to the system folder and identical across devices that use one share.
+Claim: `relativePath` is `<system id>/<path inside the system folder>` and identical across devices that use one share.
 
 1. For the same game on two MiSTers that share one library, run `media.search` on each and compare `relativePath` and `path`.
 2. In Cartridge, find the game and open its sheet.
 
-Expected: `relativePath` is the path inside the system folder (no `/media/fat/games/<System>/` prefix) and the same on both devices, and Cartridge shows one game available on both. If it is missing or differs, set `strip_prefixes` per device (README, "Device config") and check again.
+Expected: `relativePath` is the system id followed by the path inside the system folder (no `/media/fat/games/` prefix) and the same on both devices, and Cartridge shows one game available on both. If it is missing or differs, set `strip_prefixes` per device (README, "Device config") and check again.
 
 Observed 2026-12-16: **partial; the claim needs correcting; still unverified**. `relativePath` began with the Zaparoo system id, then the path inside the system folder: `SNES/<folder>/<file>.zip/<file>.sfc` for a file under `/media/fat/games/SNES/`, `Arcade/<file>.mra` for a file under `/media/fat/_Arcade/`, and `Script/<file>.sh` for a file under `/media/fat/Scripts/`. So it is not system-folder-relative as the claim says. To finish: compare the same game on two MiSTers that share one library.
 

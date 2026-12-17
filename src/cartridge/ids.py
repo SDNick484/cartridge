@@ -27,6 +27,18 @@ def is_game_id(s: str) -> bool:
     return GAME_ID_RE.fullmatch(s) is not None
 
 
+def strip_system_prefix(rel_path: str, system_id: str) -> str:
+    """Drop a leading ``<system_id>/`` segment so the result is relative to the system's games folder.
+
+    Core's ``relativePath`` is ``<system id>/<path inside the system folder>`` (ASSUMPTION C-RELPATH), and the
+    first segment is the Zaparoo system id even when the folder on disk is named differently. Only the row's own
+    system id is dropped: another system's id, or no prefix at all, leaves the path as it is. May return "".
+    """
+    path = normalize_rel_path(rel_path)
+    head, sep, rest = path.partition("/")
+    return rest if sep and head == system_id else path
+
+
 def rel_path_from_abs(abs_path: str, strip_prefixes: Sequence[str]) -> str | None:
     """Drop the longest matching prefix, then the system folder; None when no prefix matches."""
     # ASSUMPTION C-RELPATH: used only when relativePath differs between devices sharing a library.
