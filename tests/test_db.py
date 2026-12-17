@@ -39,6 +39,32 @@ def titles(db: Database, **kw: object) -> list[str]:
     return [r.title for r in rows]
 
 
+def test_a_database_from_before_covers_gains_an_unknown_has_cover(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path, isolation_level=None)
+    conn.executescript("BEGIN;\n" + "\n".join(_MIGRATIONS[:2]) + "\nPRAGMA user_version = 2;\nCOMMIT;")
+    conn.execute("INSERT INTO systems(id, name) VALUES ('SNES', 'Super Nintendo')")
+    conn.execute(
+        "INSERT INTO games(id, system_id, title, sort_title, first_seen, updated_at) "
+        "VALUES ('g1', 'SNES', 'A', 'a', 't', 't')"
+    )
+    conn.execute(
+        "INSERT INTO device_media(device, game_id, media_ref, abs_path, rel_path, present, synced_at) "
+        "VALUES ('family-room', 'g1', 'r', '/media/fat/a.sfc', 'a.sfc', 1, 't')"
+    )
+    conn.close()
+    d = Database.open(path)
+    media = d.device_media("family-room", "g1")
+    assert media is not None and media.present and media.has_cover is None  # unknown until the next sync
+    d.upsert_device_media("family-room", "g1", "r", "/media/fat/a.sfc", "a.sfc", T1, True)
+    media = d.device_media("family-room", "g1")
+    assert media is not None and media.has_cover is True
+    d.upsert_device_media("family-room", "g1", "r", "/media/fat/a.sfc", "a.sfc", T2)
+    media = d.device_media("family-room", "g1")
+    assert media is not None and media.has_cover is None  # a row that doesn't say replaces what was said
+    d.close()
+
+
 def test_migrates_to_the_latest_version(tmp_path: Path) -> None:
     path = tmp_path / "sub" / "c.db"
     d = Database.open(path)

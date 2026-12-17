@@ -40,6 +40,26 @@ def media_rows(db: Database, device: str) -> dict[str, tuple[str, bool]]:
     return {r["game_id"]: (r["media_ref"], bool(r["present"])) for r in rows}
 
 
+async def test_sync_stores_what_the_device_says_about_covers(
+    sim: Simulation, db: Database, registry: DeviceRegistry
+) -> None:
+    cat, _ = make(db, registry)
+    fake = family(sim).fake
+    (dkc,) = [m for m in fake.media if m["name"] == "Donkey Kong Country"]
+    dkc["hasCover"] = "unexpected"  # anything but a boolean is unknown
+    assert (await cat.sync("family-room")).status == "ok"
+    metroid = db.device_media("family-room", game_id("SNES", "Super Metroid (USA).sfc"))
+    assert metroid is not None and metroid.has_cover is True
+    gunstar = db.device_media("family-room", game_id("Genesis", "Gunstar Heroes (USA).md"))
+    assert gunstar is not None and gunstar.has_cover is False
+    kong = db.device_media("family-room", game_id("SNES", "Donkey Kong Country (USA).sfc"))
+    assert kong is not None and kong.has_cover is None
+    dkc["hasCover"] = True  # the answer is replaced by the next sync
+    assert (await cat.sync("family-room")).status == "ok"
+    kong = db.device_media("family-room", game_id("SNES", "Donkey Kong Country (USA).sfc"))
+    assert kong is not None and kong.has_cover is True
+
+
 async def test_identity_across_devices(sim: Simulation, db: Database, registry: DeviceRegistry) -> None:
     cat, _ = make(db, registry)
     assert (await cat.sync("family-room")).status == "ok"

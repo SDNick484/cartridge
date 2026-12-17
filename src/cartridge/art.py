@@ -5,6 +5,12 @@ answered "no art" and none was unable to tell (rate limited, network error), so 
 retried on the next request. While a miss is valid (7 days) the placeholder is served without any fetch.
 The cache file's path is stored relative to ``art_dir`` and never leaves this module. One resolution per
 game id runs at a time; libretro gets one request per second and is paused after a 429.
+
+A device's catalog row says whether it holds a cover (``has_cover``, stored per device and game by a sync).
+It changes three things: a device that says false isn't asked for ``media.image`` (unknown still means ask);
+a remembered miss is retried at once, from the devices only, after a sync in which an online device reports
+a cover; and libretro art is replaced by the device's once a device reports one. Each retry or replacement
+happens at most once per sync, so a device that reports a cover it can't serve isn't asked on every request.
 """
 
 from __future__ import annotations
@@ -28,7 +34,7 @@ import anyio
 import httpx
 
 from cartridge.catalog import Catalog, utcnow
-from cartridge.db import Database
+from cartridge.db import ArtRow, Database
 from cartridge.ratelimit import TokenBucket
 from cartridge.registry import DeviceRegistry
 from cartridge.targets.base import TargetError, TargetRef
@@ -217,19 +223,29 @@ class ArtCache:
         if row is None:
             return True
         if row.status == "found":
-            return not (row.file and (self.art_dir / row.file).is_file())
-        return row.retry_after is None or row.retry_after <= self._stamp()
+            return not (row.file and (self.art_dir / row.file).is_file()) or self._libretro_art_upgrade_due(
+                game_id, row
+            )
+        return row.retry_after is None or row.retry_after <= self._stamp() or self._miss_retry_due(game_id, row)
 
     async def _resolve(self, game_id: str) -> ArtResult:
         game = self.db.game(game_id)
         assert game is not None
         row = self.db.art(game_id)
         if row is not None and row.status == "found" and row.file and row.content_type:
+            if self._libretro_art_upgrade_due(game_id, row):
+                upgraded = await self._retry_from_device(game_id, game.system_id, row)
+                if upgraded is not None:
+                    return upgraded
             try:
                 return _result((self.art_dir / row.file).read_bytes(), row.content_type, True)
             except OSError:
                 pass  # the file is gone: fetch again
         elif row is not None and row.status == "none" and row.retry_after and row.retry_after > self._stamp():
+            if self._miss_retry_due(game_id, row):
+                retried = await self._retry_from_device(game_id, game.system_id, row)
+                if retried is not None:
+                    return retried
             return self._placeholder(game.title, game.system_id)
 
         outcomes: list[_Outcome] = []
@@ -246,11 +262,52 @@ class ArtCache:
             return self._placeholder(game.title, game.system_id)
         return self._placeholder(game.title, game.system_id, transient=True)
 
+    def _device_reports_cover_since(self, game_id: str, since: str) -> bool:
+        """An online device that has the game said ``has_cover`` in a sync that ran after ``since``.
+
+        A sync stamps its rows with its start time, so "after" means the answer is newer than the lookup that
+        found nothing (or only libretro art): one sync allows one retry, however many requests follow.
+        """
+        for name in self.registry.names():
+            media = self.db.device_media(name, game_id)
+            if media is None or not media.present or media.has_cover is not True or media.synced_at <= since:
+                continue
+            if self.registry.status(name).online:
+                return True
+        return False
+
+    def _miss_retry_due(self, game_id: str, row: ArtRow) -> bool:
+        """A remembered miss is retried before it expires when a device now reports a cover for the game."""
+        return row.status == "none" and self._device_reports_cover_since(game_id, row.fetched_at)
+
+    def _libretro_art_upgrade_due(self, game_id: str, row: ArtRow) -> bool:
+        """The one rule that replaces cached art by the device's: libretro art, once a device reports a cover.
+
+        Art from any other source stays: a device's own is final, and art someone chose is never replaced.
+        """
+        return (
+            row.status == "found"
+            and row.source == "libretro"
+            and self._device_reports_cover_since(game_id, row.fetched_at)
+        )
+
+    async def _retry_from_device(self, game_id: str, system_id: str, row: ArtRow) -> ArtResult | None:
+        """Ask the devices alone (libretro already answered). None when they have nothing, so the caller serves
+        what it had; the attempt is stamped so the next request doesn't repeat it before the next sync."""
+        outcome = await self._from_device(game_id, system_id)
+        if isinstance(outcome, _Art):
+            return self._store(game_id, outcome, "zaparoo")
+        if outcome != "unknown":  # a device that couldn't answer is asked again once its cool-off ends
+            status: Literal["found", "none"] = "found" if row.status == "found" else "none"
+            self.db.set_art(game_id, row.source, row.file, row.content_type, status, self._stamp(), row.retry_after)
+        return None
+
     @staticmethod
     def _placeholder(title: str, system_id: str, transient: bool = False) -> ArtResult:
         return _result(placeholder_svg(title, system_id), "image/svg+xml", False, transient)
 
     def _store(self, game_id: str, art: _Art, source: str) -> ArtResult:
+        before = self.db.art(game_id)
         rel = f"{game_id[:2]}/{game_id}.{EXTENSIONS[art.content_type]}"
         path = self.art_dir / rel
         tmp = path.with_name(f".{path.name}.tmp")
@@ -264,15 +321,22 @@ class ArtCache:
                 tmp.unlink(missing_ok=True)
             return _result(art.data, art.content_type, True)
         self.db.set_art(game_id, source, rel, art.content_type, "found", self._stamp(), None)
+        if before is not None and before.file and before.file != rel:  # an upgrade that changed the extension
+            with contextlib.suppress(OSError):
+                (self.art_dir / before.file).unlink(missing_ok=True)
         return _result(art.data, art.content_type, True)
 
     async def _from_device(self, game_id: str, system_id: str) -> _Outcome:
         asked = False
+        denied = False  # a device that has it and says it holds no cover
         unreachable = False  # a device that has it but is offline might hold art
         for name in self.registry.names():
             target = self.registry.target(name)
             media = self.db.device_media(name, game_id)
             if target is None or media is None or not media.present:
+                continue
+            if media.has_cover is False:  # unknown (None) still means ask
+                denied = True
                 continue
             if not self.registry.status(name).online or self._clock() < self._device_paused.get(name, 0.0):
                 unreachable = True
@@ -288,7 +352,7 @@ class ArtCache:
                 return _Art(image.data, image.content_type)
         if unreachable:
             return "unknown"
-        return "none" if asked else None
+        return "none" if asked or denied else None
 
     async def _from_libretro(self, game_id: str, system_id: str) -> _Outcome:
         if not self._online:
