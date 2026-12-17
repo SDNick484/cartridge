@@ -28,7 +28,7 @@ def free_port() -> int:
 
 
 def cli_env(tmp_path: Path, **extra: str) -> dict[str, str]:
-    own = ("CF_ACCESS", "REMOTE_", "LAN_", "DEVICES_", "DATA_")
+    own = ("CF_ACCESS", "REMOTE_", "LAN_", "DEVICES_", "DATA_", "RIBBON_")
     env = {k: v for k, v in os.environ.items() if not k.startswith(own)}
     env.update({"DATA_DIR": str(tmp_path / "data"), "PYTHONUNBUFFERED": "1", **extra})
     return env
@@ -127,6 +127,31 @@ async def test_check_passes_when_everything_is_fine(sim: Simulation, tmp_path: P
     code, out, _ = await run_cli("check", env=cli_env(tmp_path, REMOTE_ENABLED="0", DEVICES_FILE=str(path)))
     assert code == 0, out
     assert "no database yet" in out
+
+
+async def test_check_names_a_ribbon_id_no_device_reports(sim: Simulation, tmp_path: Path) -> None:
+    path = sim.write_devices(tmp_path / "devices.yaml")
+    env = cli_env(tmp_path, REMOTE_ENABLED="0", DEVICES_FILE=str(path), RIBBON_SYSTEMS="snes,Sega32,nes,psx")
+    code, out, _ = await run_cli("check", env=env)
+    assert code == 0, out  # advice, not a failure: the device may not have the system yet
+    (line,) = [ln for ln in out.splitlines() if ln.startswith("RIBBON_SYSTEMS names systems no device reports")]
+    assert "sega32, psx." in line
+    assert "The ids that exist are: Genesis, NES, SNES." in line
+    assert "snes," not in line.split("The ids")[0]  # the ids that do exist are not named as missing
+
+
+async def test_check_is_quiet_when_every_ribbon_id_exists(sim: Simulation, tmp_path: Path) -> None:
+    path = sim.write_devices(tmp_path / "devices.yaml")
+    env = cli_env(tmp_path, REMOTE_ENABLED="0", DEVICES_FILE=str(path), RIBBON_SYSTEMS="SNES, genesis")
+    code, out, _ = await run_cli("check", env=env)
+    assert code == 0, out
+    assert "RIBBON_SYSTEMS" not in out
+    assert "systems: Genesis, NES, SNES" in out  # the ids to put in the setting
+
+
+async def test_serve_refuses_a_malformed_ribbon(tmp_path: Path) -> None:
+    code, out, err = await run_cli("serve", env=cli_env(tmp_path, REMOTE_ENABLED="0", RIBBON_SYSTEMS="SNES,,PSX"))
+    assert code == 2 and "RIBBON_SYSTEMS has an empty item" in err and out == ""
 
 
 async def test_check_says_what_to_do_about_a_corrupt_database(sim: Simulation, tmp_path: Path) -> None:

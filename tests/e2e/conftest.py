@@ -29,11 +29,15 @@ def _free_port() -> int:
 
 class Server:
     def __init__(
-        self, directory: Path, extra_entry: str | None = None, pre_launch: dict[str, Any] | None = None
+        self,
+        directory: Path,
+        extra_entry: str | None = None,
+        pre_launch: dict[str, Any] | None = None,
+        settings: dict[str, str] | None = None,
     ) -> None:
         """`extra_entry` is one more devices.yaml line (e.g. a misconfigured device) served beside the simulated two.
 
-        `pre_launch` is a pre_launch block given to family-room.
+        `pre_launch` is a pre_launch block given to family-room. `settings` are env settings for the server.
         """
         self.port = _free_port()
         self.url = f"http://127.0.0.1:{self.port}"
@@ -42,7 +46,7 @@ class Server:
         plain = extra_entry is None and pre_launch is None
         if plain:
             cmd = [sys.executable, "-m", "cartridge.cli", "simulate", "--dir", str(directory)]
-            env = None
+            env = {**os.environ, **settings} if settings else None
         else:
             cmd, env = self._with_extra(directory, extra_entry, pre_launch)
         self._proc = subprocess.Popen(
@@ -124,6 +128,14 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
 @pytest.fixture
 def fresh_server(tmp_path: Path) -> Iterator[str]:
     s = Server(tmp_path)
+    yield s.url
+    s.stop()
+
+
+@pytest.fixture
+def ribbon_server(tmp_path: Path) -> Iterator[str]:
+    """Two of the simulator's three systems on the ribbon (the ids are matched without regard to case)."""
+    s = Server(tmp_path, settings={"RIBBON_SYSTEMS": "genesis, SNES"})
     yield s.url
     s.stop()
 

@@ -329,7 +329,7 @@ async def test_games_accepts_a_misconfigured_device(core: Core, sim: Simulation,
 
 async def test_systems_and_recent(lan: httpx.AsyncClient) -> None:
     systems = (await lan.get("/api/systems")).json()
-    assert systems and set(systems[0]) == {"id", "name", "manufacturer", "game_count"}
+    assert systems and set(systems[0]) == {"id", "name", "manufacturer", "game_count", "pinned"}
     # The core fixture's Background has ingested each device's history, as `serve` does at startup.
     recent = (await lan.get("/api/recent")).json()
     assert [r["title"] for r in recent] == ["Contra", "Super Metroid", "Sonic the Hedgehog"]
@@ -957,3 +957,48 @@ async def test_continue_row(lan: httpx.AsyncClient) -> None:
     row = (await lan.get("/api/continue")).json()
     assert [g["title"] for g in row] == ["Contra", "Super Metroid", "Sonic the Hedgehog"]
     assert all(g["game"] for g in row)
+
+
+# -- the ribbon (spec 7.1, 10) ----------------------------------------------------------------------------
+
+
+async def test_systems_and_games_are_unchanged_with_no_ribbon(lan: httpx.AsyncClient) -> None:
+    systems = (await lan.get("/api/systems")).json()
+    assert [s["id"] for s in systems] == ["Genesis", "NES", "SNES"] and all(s["pinned"] is True for s in systems)
+    everything = (await lan.get("/api/games", params={"limit": 500})).json()
+    assert (await lan.get("/api/games", params={"limit": 500, "pinned": "1"})).json() == everything
+
+
+async def test_ribbon_systems_come_first_in_the_configured_order(core: Core, lan: httpx.AsyncClient) -> None:
+    core.catalog.ribbon = ("snes", "bogus", "genesis")
+    systems = (await lan.get("/api/systems")).json()
+    assert [(s["id"], s["pinned"]) for s in systems] == [("SNES", True), ("Genesis", True), ("NES", False)]
+    assert set(systems[0]) == {"id", "name", "manufacturer", "game_count", "pinned"}
+
+
+async def test_games_pinned_limits_the_list_and_search_still_finds_the_rest(core: Core, lan: httpx.AsyncClient) -> None:
+    core.catalog.ribbon = ("snes", "genesis")
+    everything = (await lan.get("/api/games", params={"limit": 500})).json()
+    pinned = (await lan.get("/api/games", params={"limit": 500, "pinned": "1"})).json()
+    assert 0 < pinned["total"] < everything["total"]
+    assert {g["system_id"] for g in pinned["games"]} == {"SNES", "Genesis"}
+    assert (await lan.get("/api/games", params={"pinned": "0", "limit": 500})).json() == everything
+    found = (await lan.get("/api/games", params={"q": "family only"})).json()  # the search does not send pinned
+    assert [g["title"] for g in found["games"]] == ["Family Only Quest"]
+    nes = (await lan.get("/api/games", params={"system": "NES", "pinned": "1"})).json()
+    assert nes["games"] == [] and nes["total"] == 0
+    assert (await lan.get("/api/games", params={"pinned": "maybe"})).status_code == 400
+
+
+async def test_random_game_honors_pinned(core: Core, lan: httpx.AsyncClient) -> None:
+    core.catalog.ribbon = ("snes",)
+    seen = set()
+    for _ in range(60):
+        r = await lan.get("/api/games/random", params={"pinned": "1"})
+        assert r.status_code == 200
+        seen.add(r.json()["system_id"])
+    assert seen == {"SNES"}
+    r = await lan.get("/api/games/random", params={"pinned": "1", "system": "NES"})
+    assert r.status_code == 404 and r.json()["code"] == "no_match"
+    unpinned = {(await lan.get("/api/games/random")).json()["system_id"] for _ in range(80)}
+    assert unpinned > {"SNES"}

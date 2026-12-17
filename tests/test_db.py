@@ -411,3 +411,36 @@ def test_pick_with_nothing_matching_is_none(db: Database) -> None:
     assert db.pick_game(GameFilter(favorites=True), rng) is None
     assert db.pick_game(GameFilter(present_on="office"), rng) is None
     db.pick_game(GameFilter(q='"'), rng)  # FTS syntax can't raise
+
+
+# -- pinned: the ribbon's systems (spec 7.1) ---------------------------------------------------------------
+
+
+def test_pinned_limits_the_list_and_its_total_to_the_ribbon(db: Database) -> None:
+    add(db, "a", "Alpha")
+    add(db, "g", "Gamma", "genesis")
+    add(db, "o", "Omega", device="office")
+    assert titles(db, pinned=True, ribbon=("snes",)) == ["Alpha", "Omega"]
+    assert db.query_games(GameFilter(pinned=True, ribbon=("snes",)), offset=0, limit=1)[1] == 2
+    assert titles(db, pinned=True, ribbon=("genesis", "snes")) == ["Alpha", "Gamma", "Omega"]
+    assert titles(db, pinned=True, ribbon=("SNES",)) == []  # the catalog lower-cases the ids; the match is on lower()
+    assert titles(db, pinned=True, ribbon=("nes",)) == []  # configured, but nothing on it
+    assert titles(db, ribbon=("snes",)) == ["Alpha", "Gamma", "Omega"]  # not asked for: the whole library
+    assert titles(db, pinned=True) == ["Alpha", "Gamma", "Omega"]  # no ribbon: every system is pinned
+
+
+def test_pinned_combines_with_the_other_filters_and_the_pick_honors_it(db: Database) -> None:
+    add(db, "a", "Alpha")
+    add(db, "o", "Omega", device="office")
+    add(db, "g", "Gamma", "genesis")
+    db.set_favorite("g", True, T0)
+    ribbon = ("snes",)
+    assert titles(db, pinned=True, ribbon=ribbon, present_on="office") == ["Omega"]
+    assert titles(db, pinned=True, ribbon=ribbon, q="gam") == []  # search and the ribbon are one narrowing, if asked
+    assert titles(db, pinned=True, ribbon=ribbon, favorites=True) == []
+    assert titles(db, pinned=False, ribbon=ribbon, favorites=True) == ["Gamma"]  # Favorites cover the library
+    db.upsert_game("m", "snes", "Missing", T0)  # on no device
+    assert titles(db, pinned=True, ribbon=ribbon) == ["Alpha", "Omega"]
+    assert titles(db, pinned=True, ribbon=ribbon, include_unavailable=True) == ["Alpha", "Missing", "Omega"]
+    assert picks(db, GameFilter(pinned=True, ribbon=ribbon)) == {"a", "o"}
+    assert picks(db, GameFilter(ribbon=ribbon)) == {"a", "o", "g"}

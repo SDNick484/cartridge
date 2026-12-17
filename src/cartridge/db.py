@@ -165,6 +165,8 @@ class GameFilter:
     favorites: bool = False
     include_unavailable: bool = False
     launchable: bool = False  # with present_on: also only systems whose core the device has (the pick sets it)
+    pinned: bool = False  # only the ribbon's systems (the catalog fills ``ribbon``; no ribbon means every system)
+    ribbon: tuple[str, ...] = ()  # lower-case system ids of the ribbon; set by the catalog, never by a request
 
 
 @dataclass(frozen=True)
@@ -579,6 +581,7 @@ class Database:
             else None,
             (_present_anywhere("m"), ()) if f.present_on is None and not f.include_unavailable else None,
             ("m.id IN (SELECT game_id FROM favorites)", ()) if f.favorites else None,
+            (f"lower(m.system_id) IN ({_marks(len(f.ribbon))})", f.ribbon) if f.pinned and f.ribbon else None,
         ]
         where = [x for x in filters if x is not None]
         params = [p for _, ps in where for p in ps]

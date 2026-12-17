@@ -80,6 +80,10 @@ async function main() {
       onlyText: $("only-text"),
       search: $("search"),
       surprise: $("surprise"),
+      others: $("others"),
+      head: $("view-head"),
+      back: $("view-back"),
+      title: $("view-title"),
     },
     { isRemote, hasSynced: Boolean(config.synced), open: openGame },
   );

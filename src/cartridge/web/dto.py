@@ -68,6 +68,7 @@ class SystemDTO(TypedDict):
     name: str
     manufacturer: str | None
     game_count: int
+    pinned: bool
 
 
 class AvailabilityDTO(TypedDict):
@@ -211,7 +212,7 @@ def devices_dto(core: Core) -> list[DeviceDTO]:
 
 
 def system_dto(s: SystemItem) -> SystemDTO:
-    return SystemDTO(id=s.id, name=s.name, manufacturer=s.manufacturer, game_count=s.game_count)
+    return SystemDTO(id=s.id, name=s.name, manufacturer=s.manufacturer, game_count=s.game_count, pinned=s.pinned)
 
 
 def _devices(availability: dict[str, Availability]) -> dict[str, AvailabilityDTO]:

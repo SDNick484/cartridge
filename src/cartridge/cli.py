@@ -31,6 +31,7 @@ from cartridge.logsafe import setup_logging
 from cartridge.registry import DeviceRegistry
 from cartridge.sim.harness import Simulation
 from cartridge.sim.hook_receiver import HookReceiver
+from cartridge.targets.base import TargetError
 from cartridge.web.lan import build_lan_app, default_lan_hosts
 from cartridge.web.remote import build_remote_app
 
@@ -212,16 +213,35 @@ async def _check(env: Mapping[str, str]) -> int:
     await registry.start()
     try:
         await _settle(registry)
+        reported: set[str] = set()
         for name in registry.names():
-            if registry.target(name) is None:
+            target = registry.target(name)
+            if target is None:
                 continue  # misconfigured: its sentence is printed above
             status = registry.status(name)
             print(f"{name}: {status.state}" + (f" - {status.message}" if status.message else ""))
             ok = ok and status.online
+            if status.online:
+                with contextlib.suppress(TargetError):  # the system list is advice; an unanswered read just skips it
+                    reported.update(s.system_id for s in await target.systems())
+        _check_ribbon(settings, reported)
     finally:
         await registry.close()
     ok = _check_database(settings) and ok
     return 0 if ok else 1
+
+
+def _check_ribbon(settings: Settings, reported: set[str]) -> None:
+    """The ids the devices report, and a line naming any RIBBON_SYSTEMS id none of them does (not a failure)."""
+    if not reported:
+        return
+    ids = ", ".join(sorted(reported, key=str.lower))
+    print(f"systems: {ids}")
+    known = {r.lower() for r in reported}
+    missing = [r for r in settings.ribbon_systems if r not in known]
+    if missing:
+        noun = "a system" if len(missing) == 1 else "systems"
+        print(f"RIBBON_SYSTEMS names {noun} no device reports: {', '.join(missing)}. The ids that exist are: {ids}.")
 
 
 async def _sync(env: Mapping[str, str], only: str | None) -> int:
