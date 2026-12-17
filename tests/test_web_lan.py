@@ -408,7 +408,7 @@ async def test_game_detail_from_any_version(lan: httpx.AsyncClient) -> None:
     listed = next(g for g in (await lan.get("/api/games", params={"q": "metroid"})).json()["games"])
     for gid in (METROID, METROID_EUROPE):
         r = await lan.get(f"/api/games/{gid}")
-        assert r.status_code == 200 and r.json() == listed
+        assert r.status_code == 200 and {k: v for k, v in r.json().items() if k != "play"} == listed
     r = await lan.post(f"/api/favorites/{METROID_EUROPE}", content=b"{}", headers=W)
     assert r.status_code == 200
     detail = (await lan.get(f"/api/games/{METROID}")).json()
@@ -429,7 +429,7 @@ async def test_stray_key_error_is_a_500_not_a_404(core: Core, monkeypatch: pytes
     def broken(item: Any) -> Any:
         raise KeyError("bug")
 
-    monkeypatch.setattr("cartridge.web.common.game_dto", broken)
+    monkeypatch.setattr("cartridge.web.common.game_detail_dto", broken)
     app = build_lan_app(core, HOSTS)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://cartridge.local") as client:
         r = await client.get(f"/api/games/{SONIC}")
@@ -1002,3 +1002,70 @@ async def test_random_game_honors_pinned(core: Core, lan: httpx.AsyncClient) -> 
     assert r.status_code == 404 and r.json()["code"] == "no_match"
     unpinned = {(await lan.get("/api/games/random")).json()["system_id"] for _ in range(80)}
     assert unpinned > {"SNES"}
+
+
+# -- a game's play history (spec 10) --------------------------------------------------------------
+
+PLAY_KEYS = {
+    "last_played_at",
+    "last_device",
+    "first_played_at",
+    "total_seconds",
+    "sessions",
+    "by_device",
+    "by_version",
+    "recent",
+    "playing_on",
+    "as_of",
+}
+
+
+async def test_one_game_carries_its_play_history_and_the_list_does_not(lan: httpx.AsyncClient) -> None:
+    played = (await lan.get(f"/api/games/{SONIC}")).json()
+    assert set(played["play"]) == PLAY_KEYS
+    play = played["play"]
+    assert (play["sessions"], play["total_seconds"]) == (3, 600 + 1500 + 300)
+    assert play["last_device"] == {"name": "family-room", "label": "Family Room"}
+    assert play["last_played_at"].startswith("2026-11-04T20:00:00")
+    assert play["first_played_at"].startswith("2026-10-30T20:00:00")
+    assert [(r["seconds"], r["device"]["name"]) for r in play["recent"]] == [
+        (600, "family-room"),
+        (1500, "family-room"),
+        (300, "family-room"),
+    ]
+    assert set(play["recent"][0]) == {"started_at", "seconds", "device"}
+    assert (play["by_device"], play["by_version"], play["playing_on"], play["as_of"]) == ([], [], None, None)
+
+    unplayed = (await lan.get(f"/api/games/{FAMILY_ONLY}")).json()["play"]
+    assert (unplayed["sessions"], unplayed["total_seconds"], unplayed["last_played_at"]) == (0, 0, None)
+    assert unplayed["recent"] == [] and unplayed["last_device"] is None
+
+    # the list and the random pick answer with the plain tile: a grid page costs what it did
+    listed = (await lan.get("/api/games", params={"limit": 500, "show_unavailable": 1})).json()["games"]
+    assert listed and all("play" not in g for g in listed)
+    assert "play" not in (await lan.get("/api/games/random")).json()
+    # any version's id finds the tile's numbers
+    assert (await lan.get(f"/api/games/{METROID_EUROPE}")).json()["play"] == (
+        await lan.get(f"/api/games/{METROID}")
+    ).json()["play"]
+
+
+async def test_the_play_history_says_when_an_offline_device_may_be_behind(
+    lan: httpx.AsyncClient, core: Core, sim: Simulation
+) -> None:
+    stamp = core.db.history_as_of("office")
+    assert stamp is not None
+    office(sim).fake.refuse = True
+    await wait_for(lambda: not core.registry.status("office").online)
+    assert (await lan.get(f"/api/games/{SONIC}")).json()["play"]["as_of"] == stamp  # the office has it too
+    assert (await lan.get(f"/api/games/{FAMILY_ONLY}")).json()["play"]["as_of"] is None  # only the family room does
+
+
+async def test_the_play_history_names_the_device_a_game_is_running_on(
+    lan: httpx.AsyncClient, core: Core, sim: Simulation
+) -> None:
+    media = next(m for m in family(sim).fake.media if m["name"] == "Super Metroid" and "USA" in m["path"])
+    await family(sim).fake.play(media["mediaId"])
+    await wait_for(lambda: core.registry.status("family-room").now_playing is not None)
+    assert (await lan.get(f"/api/games/{METROID}")).json()["play"]["playing_on"] == "family-room"
+    assert (await lan.get(f"/api/games/{SONIC}")).json()["play"]["playing_on"] is None

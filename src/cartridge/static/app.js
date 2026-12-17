@@ -60,6 +60,7 @@ async function main() {
       versionsWrap: $("sheet-versions-wrap"),
       versions: $("sheet-versions"),
       devices: $("sheet-devices"),
+      history: $("sheet-history"),
       star: $("star"),
       again: $("surprise-again"),
       play: $("play"),
