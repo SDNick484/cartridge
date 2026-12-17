@@ -186,3 +186,15 @@ Claim: on Batocera, `run` returns after the game starts under EmulationStation, 
 Expected: the `run` reply arrives after the game is on screen, within 30 s; `media.active` names the game with the indexed path; after `stop` the emulator closes, EmulationStation is back, `media.stopped` arrives within about 5 s (or `media.active` is `null`); and in Cartridge the card follows each step and the game appears under Recently played. If `stop` doesn't close the emulator, Batocera needs the `EmulationStationTarget` fallback (spec 11).
 
 Not run yet.
+
+## `Z-HASCOVER`: hasCover on search rows
+
+Claim: a `media.search` row's `hasCover` is true when `media.image` has art for that row, and false when it has none. Cartridge uses it to retry a remembered miss after a sync and to skip `media.image` for a game the device says has no cover.
+
+1. Pick one game whose `hasCover` is true and one whose `hasCover` is false from `{"jsonrpc":"2.0","id":"1","method":"media.search","params":{"query":"<title>","maxResults":5}}`, and send `media.image` for each as in `Z-IMAGE`.
+2. Repeat for a handful of games across systems, and look for a game whose `hasCover` is false but whose `media.image` returns art.
+3. Add art for a game on the device (for example by running the device's art updater), run Core's media update so it indexes the new file, then press **Sync now** in Cartridge and open the game's tile.
+
+Expected: `hasCover` true always comes with art from `media.image`, and `hasCover` false with an error. After step 3 the sync flips that game's `hasCover` to true and the tile shows the device's cover without waiting 7 days; a tile that showed libretro art changes to the device's. If any false row has art, remove the skip in `ArtCache._from_device` and record what the device does here.
+
+Observed on a real MiSTer before this check was written: `hasCover` was true on 5,269 of 6,062 rows, and `media.image` returned a JPEG for all 96 true rows sampled across eight systems. Not covered: no false row was checked, and nobody added art and synced.

@@ -213,7 +213,7 @@ Covers are looked up in this order and cached under `DATA_DIR/art`:
 2. **libretro-thumbnails**: `https://thumbnails.libretro.com/<Playlist Name>/Named_Boxarts/<Name>.png`. Cartridge makes at most one request per second with the generic User-Agent `cartridge/<version>` and honors `429` and `Retry-After`. That repository has no explicit license. Cartridge serves the art only on your LAN and behind Access (never publicly) and doesn't redistribute it, but you are responsible for how you use it.
 3. A **generated tile**: the title on a color per system. It is never cached as "found", so real art replaces it later.
 
-A miss is remembered for 7 days so a missing title doesn't cost a request on every page view. Set `ART_ONLINE=0` to turn off the online sources (the libretro one) entirely. There is no ScreenScraper support and Cartridge needs no API key.
+A miss is remembered for 7 days so a missing title doesn't cost a request on every page view. Zaparoo's search rows say whether a device holds a cover (`hasCover`, see `Z-HASCOVER` below), and each sync records the answer per device. When a sync reports a cover for a game whose miss is remembered, the game is looked up again at once, on the devices only; libretro art is replaced by the device's the same way; and a game that every device says has no cover isn't asked of `media.image` at all. Set `ART_ONLINE=0` to turn off the online sources (the libretro one) entirely. There is no ScreenScraper support and Cartridge needs no API key.
 
 ## Pre-launch hook
 
@@ -276,7 +276,7 @@ The service log (`/var/log/cartridge/cartridge.log`) timestamps every line in UT
 | The card shows **Needs pairing**, with "Office needs pairing: Zaparoo's encryption is on and Cartridge can't pair yet. Turn encryption off in Zaparoo's config (see the README)." | Core requires encryption, which Cartridge doesn't support yet (`auth: paired` comes later). Turn it off on the MiSTer by setting `encryption = false` in Zaparoo Core's configuration, then restart Core. The exact file and section are unverified: check Zaparoo's documentation (see `Z-ENC-ERROR` below). |
 | The grid is empty and says it hasn't been indexed | Build the media database in Zaparoo's web UI (`http://<mister-ip>:7497/app/`), then press **Sync now**. |
 | A sync failed (error on the card) | The previous data is kept; nothing is marked missing from a failed run. Fix the cause (usually the device dropped off the network) and press **Sync now**, or run `cartridge sync` as the service user. Sync now is limited to once a minute per device. |
-| A cover is a generated tile | No art was found. Check `ART_ONLINE`, or put art on the share for Zaparoo to serve. Misses are retried after 7 days. |
+| A cover is a generated tile | No art was found. Check `ART_ONLINE`, or put art on the share for Zaparoo to serve. Misses are retried after 7 days. Art added on the device is picked up by the next sync (**Sync now**) once the device's media database has indexed it: the tile changes without waiting out the 7 days (reload the page if your browser kept the tile). |
 | The remote app answers 403 to everything but `/healthz` | The Access assertion is missing or doesn't match: check `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` and `REMOTE_ALLOWED_EMAILS`. With `REMOTE_ENABLED=1` and no Access settings Cartridge won't start at all. |
 | A toast says "...but the pre-launch hook did not answer", or a launch is refused because of it | The device's `pre_launch` URL didn't answer with a 2xx within 5 seconds. The service log has a line such as `family-room: pre-launch hook failed: timed out; launching anyway.` Check the receiver is up and reachable from the Cartridge host. |
 | The LAN app answers 403 | Either the request came through a proxy or tunnel (the LAN port must never be a tunnel target), or you used a name that isn't in `LAN_HOSTS`. Add it. |
@@ -304,6 +304,7 @@ Some facts about Zaparoo Core and libretro-thumbnails are taken from documentati
 | `Z-BATO-SEARCH` | On Batocera, `media.search` rows carry `mediaId`, `name`, `system.id` and `path`, with `path` under `/userdata/roms/<folder>/` | unverified |
 | `Z-BATO-SYSTEMS` | Core on Batocera gives a console the same system id as on MiSTer (`Genesis` for the `megadrive` folder) | unverified |
 | `Z-BATO-RUN` | On Batocera, `run` returns after the game starts under EmulationStation, and `stop` returns to EmulationStation with `media.stopped` following | unverified |
+| `Z-HASCOVER` | A `media.search` row's `hasCover` is true when `media.image` has art for it, and false when not | unverified |
 
 ## Try it without hardware: `cartridge simulate`
 

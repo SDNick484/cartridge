@@ -259,6 +259,8 @@ class ZaparooTarget:
                         rel_path=rel,
                         abs_path=abs_path,
                         ref=TargetRef(str(row["mediaId"]), rel),
+                        # ASSUMPTION Z-HASCOVER: `hasCover` says whether `media.image` has art for the row
+                        has_cover=row["hasCover"] if isinstance(row.get("hasCover"), bool) else None,
                     )
                 cursor = (result.get("pagination") or {}).get("nextCursor")
                 if not cursor:

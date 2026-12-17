@@ -59,6 +59,7 @@ class CatalogEntry:
     rel_path: str
     abs_path: str
     ref: TargetRef
+    has_cover: bool | None = None  # the device's own word on whether it holds art; None when the row didn't say
 
 
 @dataclass(frozen=True)

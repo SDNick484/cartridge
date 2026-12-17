@@ -117,6 +117,10 @@ _MIGRATIONS = [
     UPDATE games SET group_key = id, variant_rank = 0;
     CREATE INDEX games_group ON games(group_key, is_primary);
     """,
+    # version 3: whether the device said it has a cover (spec 8.1); NULL is unknown, as for a row without the field.
+    """
+    ALTER TABLE device_media ADD COLUMN has_cover INTEGER;
+    """,
 ]
 
 
@@ -189,6 +193,7 @@ class DeviceMedia:
     rel_path: str  # server-only: what the target needs to rebuild its ref
     present: bool
     synced_at: str
+    has_cover: bool | None = None  # what the device's catalog row said; None when it didn't say
 
 
 @dataclass(frozen=True)
@@ -354,13 +359,21 @@ class Database:
         return new
 
     def upsert_device_media(
-        self, device: str, game_id: str, media_ref: str, abs_path: str, rel_path: str, synced_at: str
+        self,
+        device: str,
+        game_id: str,
+        media_ref: str,
+        abs_path: str,
+        rel_path: str,
+        synced_at: str,
+        has_cover: bool | None = None,
     ) -> None:
         self._conn.execute(
-            "INSERT INTO device_media(device, game_id, media_ref, abs_path, rel_path, present, synced_at) "
-            "VALUES (?, ?, ?, ?, ?, 1, ?) ON CONFLICT(device, game_id) DO UPDATE SET media_ref = excluded.media_ref, "
-            "abs_path = excluded.abs_path, rel_path = excluded.rel_path, present = 1, synced_at = excluded.synced_at",
-            (device, game_id, media_ref, abs_path, rel_path, synced_at),
+            "INSERT INTO device_media(device, game_id, media_ref, abs_path, rel_path, present, synced_at, has_cover) "
+            "VALUES (?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT(device, game_id) DO UPDATE SET "
+            "media_ref = excluded.media_ref, abs_path = excluded.abs_path, rel_path = excluded.rel_path, "
+            "present = 1, synced_at = excluded.synced_at, has_cover = excluded.has_cover",
+            (device, game_id, media_ref, abs_path, rel_path, synced_at, None if has_cover is None else int(has_cover)),
         )
 
     def mark_missing(self, device: str, run_stamp: str) -> int:
@@ -434,7 +447,10 @@ class Database:
         r = self._conn.execute(
             "SELECT * FROM device_media WHERE device = ? AND game_id = ?", (device, game_id)
         ).fetchone()
-        return None if r is None else DeviceMedia(**{**dict(r), "present": bool(r["present"])})
+        if r is None:
+            return None
+        has_cover = None if r["has_cover"] is None else bool(r["has_cover"])
+        return DeviceMedia(**{**dict(r), "present": bool(r["present"]), "has_cover": has_cover})
 
     def game_id_for_path(self, device: str, abs_path: str) -> str | None:
         r = self._conn.execute(

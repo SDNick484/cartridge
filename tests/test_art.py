@@ -84,7 +84,7 @@ def clock() -> Clock:
 async def art(
     sim: Simulation, db: Database, registry: DeviceRegistry, net: Net, clock: Clock, tmp_path: Path
 ) -> ArtCache:
-    cat = Catalog(db, registry, EventHub())
+    cat = Catalog(db, registry, EventHub(), now=clock.now)  # sync stamps and art stamps share one clock
     await cat.sync("family-room")
     await cat.sync("office")
     http = httpx.AsyncClient(transport=httpx.MockTransport(net.handler))
@@ -189,8 +189,9 @@ async def test_device_connection_loss_is_transient(art: ArtCache, sim: Simulatio
 
 
 async def test_failing_device_is_not_asked_again_during_its_cool_off(
-    art: ArtCache, registry: DeviceRegistry, clock: Clock, monkeypatch: pytest.MonkeyPatch
+    art: ArtCache, registry: DeviceRegistry, db: Database, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    db._conn.execute("UPDATE device_media SET has_cover = NULL")  # unknown means ask, so every game would be
     calls: list[str] = []
     for name in registry.names():
         target = registry.target(name)
@@ -390,6 +391,7 @@ async def test_prefetch_error_log_has_no_exception_text(
 async def test_offline_holder_means_unknown_not_a_miss(
     art: ArtCache, net: Net, db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    db._conn.execute("UPDATE device_media SET has_cover = 1 WHERE game_id = ?", (DKC,))  # it says it has art
     monkeypatch.setattr(art.registry, "status", lambda name: DeviceStatus("offline", "offline", None, None))
     got = await art.get(DKC)
     assert got is not None and not got.found
@@ -453,6 +455,197 @@ async def test_prefetch_skips_cached_and_swallows_errors(art: ArtCache, net: Net
     await art.prefetch([DKC, FACADE, "nonexistent00000"])
     assert len(net.requests) == 2
     assert db.art(FACADE) is not None
+
+
+# -- covers a device reports (spec 8.1) ------------------------------------------------------------------
+
+
+def set_cover(sim: Simulation, device: str, title: str, *, has_cover: bool | str, art: bool = False) -> None:
+    """Change what a simulated device says about a game's cover; a sync picks it up."""
+    fake = next(d.fake for d in sim.devices if d.name == device)
+    (row,) = [m for m in fake.media if m["name"] == title]
+    row["hasCover"] = has_cover
+    row["image"] = art
+
+
+def count_artwork_calls(registry: DeviceRegistry, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    calls: list[str] = []
+    for name in registry.names():
+        target = registry.target(name)
+        assert target is not None
+        original = target.artwork
+
+        async def counting(ref, max_size, name=name, original=original):  # type: ignore[no-untyped-def]
+            calls.append(name)
+            return await original(ref, max_size)
+
+        monkeypatch.setattr(target, "artwork", counting)
+    return calls
+
+
+async def test_a_miss_is_retried_at_once_when_a_sync_reports_a_cover(
+    art: ArtCache, sim: Simulation, net: Net, db: Database, clock: Clock
+) -> None:
+    first = await art.get(DKC)
+    assert first is not None and not first.found
+    assert len(net.requests) == 1  # libretro said no
+    miss = db.art(DKC)
+    assert miss is not None and miss.status == "none"
+
+    clock.advance(60)
+    again = await art.get(DKC)  # nothing changed on the device: still the remembered miss
+    assert again is not None and not again.found and len(net.requests) == 1
+
+    set_cover(sim, "family-room", "Donkey Kong Country", has_cover=True, art=True)
+    clock.advance(60)
+    assert (await art.catalog.sync("family-room")).status == "ok"
+    got = await art.get(DKC)  # two minutes later, not 7 days
+    assert got is not None and got.found and got.body == tiny_png()
+    row = db.art(DKC)
+    assert row is not None and row.status == "found" and row.source == "zaparoo"
+    assert len(net.requests) == 1  # the retry went to the device alone, not to libretro again
+
+
+async def test_a_miss_is_not_retried_for_a_device_that_is_offline(
+    art: ArtCache, sim: Simulation, net: Net, db: Database, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await art.get(DKC)
+    set_cover(sim, "family-room", "Donkey Kong Country", has_cover=True, art=True)
+    clock.advance(60)
+    await art.catalog.sync("family-room")
+    with monkeypatch.context() as m:
+        m.setattr(art.registry, "status", lambda name: DeviceStatus("offline", "offline", None, None))
+        got = await art.get(DKC)
+        assert got is not None and not got.found and not got.transient
+        row = db.art(DKC)
+        assert row is not None and row.status == "none"
+    back = await art.get(DKC)  # online again: the retry runs
+    assert back is not None and back.found
+
+
+async def test_a_cover_a_device_cannot_serve_is_asked_for_once_per_sync(
+    art: ArtCache, sim: Simulation, registry: DeviceRegistry, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await art.get(DKC)
+    set_cover(sim, "family-room", "Donkey Kong Country", has_cover=True, art=False)  # says so, then has none
+    clock.advance(60)
+    await art.catalog.sync("family-room")
+    calls = count_artwork_calls(registry, monkeypatch)
+    for _ in range(3):
+        got = await art.get(DKC)
+        assert got is not None and not got.found
+    assert calls == ["family-room"]
+    clock.advance(60)
+    await art.catalog.sync("family-room")
+    await art.get(DKC)
+    assert calls == ["family-room", "family-room"]  # the next sync allows one more try
+
+
+async def test_no_media_image_call_when_every_device_says_no_cover(
+    art: ArtCache, registry: DeviceRegistry, db: Database, net: Net, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = count_artwork_calls(registry, monkeypatch)
+    got = await art.get(DKC)  # both devices have it, and both say hasCover false
+    assert got is not None and not got.found and not got.transient
+    assert calls == []
+    assert len(net.requests) == 1  # on to the next source
+    row = db.art(DKC)
+    assert row is not None and row.status == "none"  # a device that says no counts as "no art here"
+
+
+async def test_unknown_cover_means_ask(
+    art: ArtCache, sim: Simulation, registry: DeviceRegistry, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_cover(sim, "family-room", "Donkey Kong Country", has_cover="not a bool")  # a row that doesn't say
+    clock.advance(60)
+    await art.catalog.sync("family-room")
+    media = art.db.device_media("family-room", DKC)
+    assert media is not None and media.has_cover is None
+    calls = count_artwork_calls(registry, monkeypatch)
+    await art.get(DKC)
+    assert calls == ["family-room"]  # office says false and isn't asked
+
+
+async def test_one_device_saying_yes_is_enough_to_ask(
+    art: ArtCache, sim: Simulation, registry: DeviceRegistry, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_cover(sim, "office", "Donkey Kong Country", has_cover=True, art=True)
+    clock.advance(60)
+    await art.catalog.sync("office")
+    calls = count_artwork_calls(registry, monkeypatch)
+    got = await art.get(DKC)
+    assert got is not None and got.found
+    assert calls == ["office"]
+
+
+async def test_libretro_art_is_replaced_by_the_devices(
+    art: ArtCache, sim: Simulation, net: Net, db: Database, clock: Clock
+) -> None:
+    net.respond = lambda r: httpx.Response(200, content=b"jpegdata", headers={"content-type": "image/jpeg"})
+    first = await art.get(DKC)
+    assert first is not None and first.found and first.body == b"jpegdata"
+    old = db.art(DKC)
+    assert old is not None and old.source == "libretro" and old.file is not None
+    assert (art.art_dir / old.file).is_file()
+
+    clock.advance(60)
+    still = await art.get(DKC)  # no sync has reported a cover: the cached libretro art stands
+    assert still == first
+
+    set_cover(sim, "family-room", "Donkey Kong Country", has_cover=True, art=True)
+    await art.catalog.sync("family-room")
+    got = await art.get(DKC)
+    assert got is not None and got.found and got.body == tiny_png() and got.etag != first.etag
+    row = db.art(DKC)
+    assert row is not None and row.source == "zaparoo" and row.file == f"{DKC[:2]}/{DKC}.png"
+    assert not (art.art_dir / old.file).exists()  # the libretro file (another extension) is gone
+    assert len(net.requests) == 1
+
+
+async def test_libretro_art_stays_when_the_device_has_nothing_after_all(
+    art: ArtCache, sim: Simulation, registry: DeviceRegistry, net: Net, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    net.respond = png_response
+    first = await art.get(DKC)
+    assert first is not None and first.found
+    set_cover(sim, "family-room", "Donkey Kong Country", has_cover=True, art=False)
+    clock.advance(60)
+    await art.catalog.sync("family-room")
+    calls = count_artwork_calls(registry, monkeypatch)
+    for _ in range(2):
+        assert await art.get(DKC) == first
+    assert calls == ["family-room"]  # asked once for this sync, the libretro art served both times
+
+
+async def test_art_from_other_sources_is_not_replaced_by_the_device(
+    art: ArtCache, registry: DeviceRegistry, db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Device art is final, and so is art someone put there themselves: only libretro art is replaced.
+    for gid, source in ((METROID, "zaparoo"), (DKC, "upload")):
+        path = art.art_dir / gid[:2] / f"{gid}.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"mine")
+        db.set_art(gid, source, f"{gid[:2]}/{gid}.png", "image/png", "found", T0.isoformat(), None)
+    db._conn.execute("UPDATE device_media SET has_cover = 1")
+    db._conn.execute("UPDATE device_media SET synced_at = '2099-01-01T00:00:00.000000'")
+    calls = count_artwork_calls(registry, monkeypatch)
+    for gid in (METROID, DKC):
+        got = await art.get(gid)
+        assert got is not None and got.body == b"mine"
+    assert calls == []
+
+
+async def test_prefetch_picks_up_a_cover_a_sync_reported(
+    art: ArtCache, sim: Simulation, net: Net, db: Database, clock: Clock
+) -> None:
+    net.respond = png_response
+    await art.get(DKC)  # libretro's
+    set_cover(sim, "family-room", "Donkey Kong Country", has_cover=True, art=True)
+    clock.advance(60)
+    await art.catalog.sync("family-room")
+    await art.prefetch([DKC])
+    row = db.art(DKC)
+    assert row is not None and row.source == "zaparoo"
 
 
 def test_placeholder_escapes_title() -> None:

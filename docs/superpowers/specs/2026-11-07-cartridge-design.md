@@ -350,7 +350,7 @@ games(id PK, system_id → systems, title, sort_title, first_seen, updated_at,
 games_fts  -- FTS5(title) content=games
 device_systems(device, system_id, available INT, media_count INT, synced_at, PK(device, system_id))
 device_media(device, game_id → games, media_ref TEXT, abs_path TEXT, present INT,
-             synced_at, PK(device, game_id))             -- server-only columns
+             synced_at, has_cover INT NULL, PK(device, game_id))   -- server-only columns; has_cover: §8.1
 favorites(game_id PK → games, added_at)
 history(device, started_at, game_id NULL, system_id, media_name, play_time,
         PK(device, started_at))                           -- cached from media.history
@@ -560,6 +560,21 @@ sync, at concurrency 2.
   runs when the periodic sync sees a `gamelist.xml` under `ART_SHARE_DIR` with a newer
   mtime; Cartridge polls during sync and never watches the files. A hit replaces the file,
   the `etag` and therefore the `art_url`.
+- **Device-reported covers.** A `media.search` row's `hasCover` (ASSUMPTION Z-HASCOVER) is
+  stored per device and game by every sync as `device_media.has_cover` (true, false, or NULL
+  when the row lacks the field; migration 3).
+  - **Skipping.** The Zaparoo source is skipped for a game when every device that has it says
+    `has_cover` is false (a skipped source counts as "no art", so the miss is recorded as usual);
+    NULL means ask, as before.
+  - **Retrying a miss.** A recorded miss is retried before `retry_after` when an online device that
+    has the game reported `has_cover` true in a sync that started after the miss was recorded.
+    The retry asks the devices only, since libretro answered no a moment ago.
+  - **Replacing libretro art.** The same condition replaces art whose source is `libretro` by the
+    device's (a different file extension removes the old file). Art from any other source is
+    never replaced this way. The rule lives in one function, `_libretro_art_upgrade_due`.
+  - **Once per sync.** A retry that finds nothing is stamped (`fetched_at`), so a device that
+    reports a cover it can't serve is asked once per sync, not once per request. A device that
+    couldn't answer is left alone for its cool-off and asked again.
 - **Rank-1 results are final.** They are never refetched automatically.
   `cartridge art-refresh [--system <id>]` clears them when the owner rescrapes.
 - **Misses don't cost requests on every page view.** A miss is recorded (`status = none`).
@@ -901,6 +916,7 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
 | Z-BATO-SEARCH | On Batocera, `media.search` rows carry `mediaId`, `name`, `system.id` and `path`, with `path` under `/userdata/roms/<folder>/` |
 | Z-BATO-SYSTEMS | Core on Batocera gives a console the same system id as on MiSTer (`Genesis` for the `megadrive` folder) |
 | Z-BATO-RUN | On Batocera, `run` returns after the game starts under EmulationStation, and `stop` returns to EmulationStation with `media.stopped` following |
+| Z-HASCOVER | A `media.search` row's `hasCover` is true when `media.image` has art for it, and false when not |
 
 ---
 

@@ -61,6 +61,7 @@ ASSUMPTIONS: tuple[tuple[str, str], ...] = (
         "On Batocera, `run` returns after the game starts under EmulationStation, "
         "and `stop` returns to EmulationStation with `media.stopped` following",
     ),
+    ("Z-HASCOVER", "A `media.search` row's `hasCover` is true when `media.image` has art for it, and false when not"),
 )
 IDS = {i for i, _ in ASSUMPTIONS}
 DOCS = ("README.md", "HARDWARE_VALIDATION.md")
@@ -78,7 +79,7 @@ def doc_ids(name: str) -> set[str]:
 
 def test_ids_are_unique_and_well_formed():
     ids = [i for i, _ in ASSUMPTIONS]
-    assert len(ids) == len(set(ids)) == 15
+    assert len(ids) == len(set(ids)) == 16
     assert all(ID.fullmatch(i) for i in ids)
 
 
