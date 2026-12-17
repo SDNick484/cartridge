@@ -12,6 +12,13 @@ devices:
     # Only if Zaparoo reports absolute paths that differ between devices sharing one library
     # (README, "Device config"):
     #strip_prefixes: [/media/fat/games]
+    # Optional: one POST just before each launch on this device, so your own automation can switch
+    # the TV and audio to it first (README, "Pre-launch hook"). The URL is usually a secret: keep this
+    # file root:cartridge 0640.
+    #pre_launch:
+    #  url: https://hub.example.com/api/webhook/abc123   # http or https only
+    #  wait_seconds: 0        # 0 to 30: pause after the hook answers, before the game starts
+    #  on_failure: continue   # continue | abort
   - name: office
     label: Office
     model: MiSTer

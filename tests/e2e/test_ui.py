@@ -62,6 +62,21 @@ def test_pick_device_then_launch(fresh_server: str, open_page: OpenPage) -> None
     no_console_problems(page)
 
 
+def test_unanswered_pre_launch_hook_still_launches_with_a_note(
+    unanswered_hook_server: str, open_page: OpenPage
+) -> None:
+    page = open_page(unanswered_hook_server)
+    pick_device(page, "Family Room")
+    open_game(page, "Super Metroid")
+    page.locator("#play").click()
+    expect(page.locator("#toast")).to_contain_text(
+        "Started Super Metroid on Family Room, but the pre-launch hook did not answer."
+    )
+    page.locator("#device-pill").click()
+    expect(page.locator("#device-sheet")).to_contain_text("Now playing: Super Metroid")
+    no_console_problems(page)
+
+
 def test_replace_confirm(fresh_server: str, open_page: OpenPage) -> None:
     page = open_page(fresh_server)
     pick_device(page, "Family Room")

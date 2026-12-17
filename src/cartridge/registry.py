@@ -14,7 +14,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from cartridge.config import DeviceConfig, DeviceProblem, Devices
+from cartridge.config import DeviceConfig, DeviceProblem, Devices, PreLaunchHook
+from cartridge.hook import remember_secret
 from cartridge.ratelimit import KeyedTokenBucket
 from cartridge.targets.base import DeviceStatus, LaunchTarget, TargetEvent
 from cartridge.targets.zaparoo import ZaparooTarget
@@ -51,6 +52,7 @@ class DeviceRegistry:
         self._locks: dict[str, asyncio.Lock] = {}
         self._info: dict[str, DeviceInfo] = {}
         self._problem_by_name: dict[str, DeviceProblem] = {}
+        self._hooks: dict[str, PreLaunchHook] = {}
 
         # Rebuild file order: problems remember their index, valid devices fill the other slots.
         slots: dict[int, DeviceConfig | DeviceProblem] = {p.index: p for p in devices.problems}
@@ -69,6 +71,9 @@ class DeviceRegistry:
             self._targets[item.name] = target
             self._locks[item.name] = asyncio.Lock()
             self._info[item.name] = DeviceInfo(item.name, item.label, item.model, item.platform, None)
+            if item.pre_launch is not None:
+                remember_secret(item.pre_launch.url)
+                self._hooks[item.name] = item.pre_launch
 
     def _fan_in(self, event: TargetEvent) -> None:
         for listener in list(self._listeners):
@@ -113,6 +118,10 @@ class DeviceRegistry:
 
     def subscribe(self, listener: Callable[[TargetEvent], None]) -> None:
         self._listeners.append(listener)
+
+    def pre_launch(self, name: str) -> PreLaunchHook | None:
+        """The device's pre-launch hook, if it has one. Server side only: never part of any DTO."""
+        return self._hooks.get(name)
 
     def lock(self, name: str) -> asyncio.Lock:
         return self._locks[name]

@@ -44,7 +44,7 @@ or tests. Examples use `example.com` and device names like `family-room` and `of
 | D2 | Remote view audience | Behind Cloudflare Access (allowed emails), and the app verifies the Access JWT itself |
 | D3 | Launch onto a busy device | Confirm first: the sheet names the running game and warns that unsaved progress will be lost. A separate **Return to menu** also confirms |
 | D4 | Favorites / recent / last launched | All three. Favorites are household-wide, in SQLite. Recently played comes from each device's own Zaparoo `media.history`. Each device card shows its last launch |
-| D5 | MQTT / Home Assistant | None from Cartridge. Play tracking is `mcp-server-misterfpga track` (and Batocera's playtracker later). The README says so |
+| D5 | MQTT / Home Assistant | None from Cartridge. Play tracking is `mcp-server-misterfpga track` (and Batocera's playtracker later). The README says so. Amended 2026-12-17: the one outbound call is an optional per-device pre-launch webhook (§7.3, §9.9), off by default, so the owner's own automation can switch the TV first; Cartridge still knows nothing about TVs, receivers or hubs |
 | D6 | Name / host | **Cartridge**. Repo `SDNick484/cartridge`; deployed at `games.<owner domain>` |
 | D7 | Catalog source | Each device's Zaparoo index, read through the API. The app does not scan the share |
 | D8 | Artwork (amended 2026-11-08) | **The scraped share is the source of truth.** The owner scrapes the ROM share once, outside Cartridge, with a hash-matching scraper. Cartridge reads that art through its optional read-only share reader and through Zaparoo `media.image`, then falls back to libretro-thumbnails, then to a generated tile. Fallback art is upgraded when share art appears. Everything is cached locally. Cartridge holds no scraper credentials |
@@ -166,12 +166,14 @@ Each unit has one job and is testable alone.
 | `art.py` | Artwork chain and ranks, local cache, upgrades after sync, versioned art URLs, placeholder tiles, fetch rate limit (§8) | db, registry, gamelist, httpx |
 | `gamelist.py` | Read-only share reader: parses ES-style `gamelist.xml` under `ART_SHARE_DIR` and returns contained, size-capped, sniffed image bytes (§8.2) | defusedxml |
 | `launch.py` | The launch/return-to-menu flow and its validation order (§7) | catalog, registry |
+| `hook.py` | `HookSender`: the optional pre-launch webhook POST, its outcome, and keeping its URL out of logs (§7.3, §9.9) | httpx, `logsafe` |
 | `events.py` | `EventHub`: fan-out of device/now-playing/sync events to SSE clients | — |
 | `web/lan.py`, `web/remote.py`, `web/common.py` | Starlette apps, route tables, DTOs, guards (§9) | everything above |
 | `access.py` | Cloudflare Access JWT verification (ASGI middleware). Local copy pending the shared promotion | pyjwt[crypto] |
 | `logsafe.py`, `tasks.py`, `ratelimit.py` | From `mcp-server-shared` via `scripts/sync_shared.py` + `shared.lock`; **never edited here** | — |
 | `cli.py` | `serve` (default), `check` (config + reach each device + share mount), `sync`, `art-refresh`, `simulate` | — |
 | `sim/` | `FakeZaparoo` (aiohttp server speaking real JSON-RPC), fixtures, `Simulation` harness; used by tests **and** `cartridge simulate` | aiohttp |
+| `sim/hook_receiver.py` | `HookReceiver`: a local pre-launch hook receiver for `cartridge simulate --pre-launch-hook`, printing each event | aiohttp |
 | `static/` | `index.html`, ES-module JS (`app.js`, `api.js`, `grid.js`, `devices.js`, `focus.js`), `style.css`, bundled font | — |
 
 ### 5.1 `LaunchTarget` Protocol
@@ -216,6 +218,10 @@ devices:
     host: 192.0.2.10
     port: 7497                  # default 7497
     auth: legacy                # legacy (v1) | paired (later; key file under state dir)
+    pre_launch:                 # optional (§7.3, §9.9)
+      url: https://hub.example.com/api/webhook/abc123   # http or https only
+      wait_seconds: 0           # 0 to 30: pause after the hook answers, before the game starts
+      on_failure: continue      # continue | abort
   - name: office
     label: Office
     model: MiSTer Pi
@@ -226,6 +232,11 @@ devices:
 
 - Validation runs at startup: names must be unique and match the pattern, the host must be
   an IP or hostname, and the port 1–65535.
+- `pre_launch` is optional. When present, `url` is required and is an `http` or `https` URL
+  with a valid host, `wait_seconds` is a number from 0 to 30 (default 0), `on_failure` is
+  `continue` (default) or `abort`, and no other keys are allowed. A bad block makes the
+  device misconfigured like any other bad field, so a hook meant to abort can never be
+  skipped silently. No sentence quotes the URL or any value of the block (§9.9).
 - A bad device entry is reported by `check` and on the device card ("misconfigured: …").
   It doesn't stop the other devices from working.
 - The device list comes only from this file, never from a request.
@@ -344,6 +355,24 @@ test asserts that the fake recorded zero calls for each rejection.
 | 10 | Device playing something and `replace` is false | 409 `playing` + `{now_playing}` |
 
 Then:
+0. **Pre-launch hook**, if the device has `pre_launch` (§6.1, §9.9). It fires here, once:
+   after every check above passed and the rate-limit token is taken, under the launch lock,
+   and before the first device call (so before `media.meta` and before the stop of a
+   replacing launch). A rejected launch sends nothing: "zero device calls on rejection"
+   extends to "and no hook". A double tap (check 8) returns the first result and sends
+   nothing more. Return to menu and sync never send it.
+   - `POST url` with `{"event": "pre_launch", "device": <name>, "label": <label>, "game":
+     {"title", "system_id", "system_name"}}`: no path, ref, media id or host. A fixed
+     `User-Agent: cartridge/<version>`, a 5 s total timeout, redirects not followed, no proxy
+     from the environment, and the response body not read. Any 2xx is success.
+   - On success, wait `wait_seconds`, then go on.
+   - On failure (timeout, connection error, non-2xx including a redirect), with `continue`
+     the launch goes ahead without the wait and the result carries `note`: "Started {title}
+     on {label}, but the pre-launch hook did not answer.", which the UI shows as the toast.
+     With `abort` the launch ends with 502 `hook_failed` ("{label}'s pre-launch hook did not
+     answer, so {title} wasn't started; check what receives the hook, or set on_failure:
+     continue.") and no device call. The token is not refunded (a request did go out), and a
+     `launches` row records `hook_failed`.
 1. Re-read `media.meta {mediaId}` and take `zapScript`.
    - If `isMissing` is true, return 410 `gone`: "the file is gone from this device; sync
      again".
@@ -363,7 +392,7 @@ Then:
    | `blocked` | 409 `blocked` (playtime limits etc.) |
    | `launch_repair` | 502 `launch_failed` + `reason` |
    | timeout | 504 `timeout` |
-   | success | 200 `{device, game, started: true}` |
+   | success | 200 `{device, game, started: true}`, plus `note` when the hook failed under `continue` |
 5. Write a `launches` row for every outcome.
 
 **UI side of 10.** The confirm sheet says "*{title}* is running on {label}. Replace it?
@@ -520,6 +549,17 @@ sync, at concurrency 2.
 8. **Static files.**
    - A strict CSP: `default-src 'self'; img-src 'self' data:; connect-src 'self'`.
    - No inline script, no third-party fonts or CDNs.
+9. **The pre-launch hook URL is a credential** (§7.3).
+   - It lives only in `devices.yaml` (`root:cartridge` 0640). The browser can't supply,
+     read or change it: there is no route for it, and no DTO, result or error carries it.
+     `test_leaks` configures hook URLs and fails if one appears in any response.
+   - It is never logged: Cartridge's log lines name the device and the outcome only, an
+     exception is reduced to its class name, httpx's and httpcore's loggers are muted for
+     the request's task (httpx logs every URL at INFO), and each URL is registered with the
+     `logsafe` redactor as a backstop. A YAML syntax error is reported by line and column
+     without quoting the line. `PreLaunchHook` keeps the URL out of its `repr`.
+   - `cartridge check` validates the block and never calls the URL. The remote app has no
+     launch route, so it never sends a hook.
 
 ---
 
@@ -607,6 +647,7 @@ sync, at concurrency 2.
 | `ART_SHARE_DIR` missing or unreadable | Share reader off; `check` and the `/healthz` detail say "Artwork share not readable at ART_SHARE_DIR: is it mounted read-only in this container?"; other art sources continue |
 | Remote app, Access misconfigured | 403 for everything but `/healthz`; startup refuses if settings missing |
 | Database locked/corrupt | `/healthz` reports not-ready; `check` says what to do |
+| Pre-launch hook fails | `on_failure: continue`: the game starts and the toast says the hook did not answer. `abort`: 502 `hook_failed`, nothing sent to the device. Either way the log names the device and the outcome, never the URL |
 
 Errors reach the UI as `{code, message}`. `message` is a sentence a person can act on, and
 `code` is stable for tests.
@@ -634,6 +675,11 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
     `X-Cartridge`, with a wrong `Origin`, or with a form content type → 403.
   - **Launch:** each row of §7.3 is rejected with zero device calls; replace flow;
     double-tap idempotency; rate limit; `media_not_found` after reindex triggers one resync.
+  - **Pre-launch hook (§7.3, §9.9):** against a local receiver, the hook arrives before any
+    device call (and before the stop of a replace); no hook on any §7.3 rejection, on a
+    double tap, on return to menu or on sync; timeout, connection refused, non-2xx and a
+    redirect under both `continue` and `abort`; `wait_seconds` honored; no URL in any log
+    line or response.
   - **Allow-list:** pinned; sending anything else raises before the socket.
   - **Sync:** pagination, `present` flips, a failed run changes nothing, availability from
     `systems {all: true}`.
@@ -770,6 +816,8 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
   owner's step on the share (§8, §14 README); Cartridge only reads the result.
 - Writing to the share.
 - Per-person profiles; favorites and history are household-wide.
-- MQTT and Home Assistant publishing (D5).
+- MQTT and Home Assistant publishing (D5). The optional pre-launch hook (§7.3) is the one
+  outbound call; more than one hook per device, custom headers or templates, post-launch or
+  on-stop hooks, and retries are out of scope.
 - Triggering a Core reindex (`media.generate`), NFC, editing metadata, managing ROMs.
 - Remote launching, in any form.

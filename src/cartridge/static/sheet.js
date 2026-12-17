@@ -130,9 +130,10 @@ async function play() {
   setError("");
   render();
   const requestId = newRequestId(); // fresh per tap; reused only for the confirm resend below
+  let result = null;
   try {
     try {
-      await postJSON("/api/launch", launchBody(game, device, false, requestId));
+      result = await postJSON("/api/launch", launchBody(game, device, false, requestId));
     } catch (error) {
       if (!(error instanceof ApiFailure && error.status === 409 && error.code === "playing")) throw error;
       const running = error.body?.now_playing?.title ?? "Another game";
@@ -141,10 +142,11 @@ async function play() {
         confirmLabel: "Replace",
       });
       if (!yes) return;
-      await postJSON("/api/launch", launchBody(game, device, true, requestId));
+      result = await postJSON("/api/launch", launchBody(game, device, true, requestId));
     }
     ui.dialog.close();
-    toast(`Started ${game.title} on ${device.label}.`);
+    // A note means it started but something around it didn't work (the pre-launch hook): show that instead.
+    toast(typeof result?.note === "string" ? result.note : `Started ${game.title} on ${device.label}.`);
   } catch (error) {
     setError(error instanceof ApiFailure ? error.message : "That didn't work; try again.");
   } finally {

@@ -2,11 +2,14 @@
 
 One scenario drives both apps over the synced simulation, after a launch, a quit and a history
 ingest, so now-playing, last-launched and recent are all populated. Every string in every JSON body
-(keys included) and in the first SSE frames is checked against the paths and hosts the server knows.
+(keys included) and in the first SSE frames is checked against the paths and hosts the server knows,
+and against the pre-launch hook URLs both devices have (spec 9.9): one hook that fails with
+on_failure: continue (its launch carries a note) and one with on_failure: abort (its launch is refused).
 """
 
 import asyncio
 import json
+import socket
 import unicodedata
 import uuid
 from collections.abc import Iterator
@@ -28,6 +31,24 @@ pytestmark = pytest.mark.anyio
 LAN_HOST = "cartridge.local"
 REMOTE_HOST = "games.example.com"
 TITLES = ("Super Metroid", "Sonic the Hedgehog")
+HOOK_SECRETS = ("leak-family-hook-secret", "leak-office-hook-secret")
+
+
+def closed_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+HOOK_URLS = tuple(f"http://127.0.0.1:{closed_port()}/api/webhook/{secret}" for secret in HOOK_SECRETS)
+
+
+@pytest.fixture
+async def sim(sim: Simulation) -> Simulation:
+    """The shared simulation, with a pre-launch hook on each device that nothing answers."""
+    sim.pre_launch["family-room"] = {"url": HOOK_URLS[0]}
+    sim.pre_launch["office"] = {"url": HOOK_URLS[1], "on_failure": "abort"}
+    return sim
 
 
 def strings(value: Any) -> Iterator[str]:
@@ -48,7 +69,7 @@ def leaks(bodies: list[tuple[str, Any]], needles: list[str]) -> list[tuple[str, 
 
 
 def needle_list(core: Core, sim: Simulation) -> list[str]:
-    raw: set[str] = {"/media/", "127.0.0.1", LAN_HOST}
+    raw: set[str] = {"/media/", "127.0.0.1", LAN_HOST, "/api/webhook", *HOOK_URLS, *HOOK_SECRETS}
     for dev in sim.devices:
         raw.update((dev.fake.host, f"{dev.fake.host}:{dev.fake.port}"))
         for m in dev.fake.media:
@@ -122,7 +143,7 @@ async def test_no_response_leaks_a_path_or_host(core: Core, sim: Simulation) -> 
     ):
         # a launch, a quit and a history ingest, then a game running on the family-room device
         r = record("launch", await lan.post("/api/launch", content=launch_body("family-room", SONIC), headers=W))
-        assert r.status_code == 200
+        assert r.status_code == 200 and "pre-launch hook did not answer" in r.json()["note"]
         await family(sim).fake.quit_game()
         await wait_for(lambda: core.registry.status("family-room").now_playing is None)
         for name in ("family-room", "office"):
@@ -169,6 +190,8 @@ async def test_no_response_leaks_a_path_or_host(core: Core, sim: Simulation) -> 
         playing = record("playing", await lan.post("/api/launch", content=launch_body("family-room", SONIC), headers=W))
         assert playing.status_code == 409 and playing.json()["code"] == "playing"
         assert playing.json()["now_playing"]["game"] == METROID
+        aborted = record("aborted", await lan.post("/api/launch", content=launch_body("office", METROID), headers=W))
+        assert aborted.status_code == 502 and aborted.json()["code"] == "hook_failed"
         unknown = record("unknown", await lan.post("/api/launch", content=launch_body("family-room", "x"), headers=W))
         assert unknown.status_code == 404 and unknown.json()["code"] == "unknown_game"
         writes = [  # (method, path template, expected status), one per LAN_WRITE_ROUTES entry but launch and menu
@@ -206,7 +229,7 @@ async def test_no_response_leaks_a_path_or_host(core: Core, sim: Simulation) -> 
         failed = record("repair", await lan.post("/api/launch", content=body, headers=W))
         assert failed.status_code == 502 and failed.json()["code"] == "launch_failed"
 
-    assert len(needles) > 10 and "/media/" in needles
+    assert len(needles) > 10 and "/media/" in needles and set(HOOK_URLS) <= set(needles)
     assert len(bodies) > 40
     for label in ("lan sse hello", "remote sse hello"):
         assert any(lbl == label for lbl, _ in bodies), label

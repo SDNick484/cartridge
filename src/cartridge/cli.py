@@ -30,6 +30,7 @@ from cartridge.errors import ConfigError
 from cartridge.logsafe import setup_logging
 from cartridge.registry import DeviceRegistry
 from cartridge.sim.harness import Simulation
+from cartridge.sim.hook_receiver import HookReceiver
 from cartridge.web.lan import build_lan_app, default_lan_hosts
 from cartridge.web.remote import build_remote_app
 
@@ -261,16 +262,25 @@ def _run_guarded(make: Callable[[], Coroutine[Any, Any, int]]) -> int:
 # -- simulate ------------------------------------------------------------------------------------
 
 
-async def _simulate(directory: Path, fakes_only: bool, lan_bind: str, env: Mapping[str, str]) -> int:
+async def _simulate(
+    directory: Path, fakes_only: bool, lan_bind: str, env: Mapping[str, str], pre_launch_hook: bool = False
+) -> int:
     directory.mkdir(parents=True, exist_ok=True)
     sim = Simulation(directory)
+    receiver = HookReceiver() if pre_launch_hook else None
     try:
         await sim.add("family_room")
         await sim.add("office")
+        if receiver is not None:
+            await receiver.start()
+            sim.pre_launch["family-room"] = {"url": receiver.url}
+        hook_note = "Pre-launch hook: each one family-room sends is printed here." if receiver else None
         devices_file = sim.write_devices(directory / "devices.yaml")
         if fakes_only:
             stop = _stop_event()
             print(devices_file, flush=True)
+            if hook_note:
+                print(hook_note, flush=True)
             await stop.wait()
             return 0
         merged = {
@@ -281,9 +291,13 @@ async def _simulate(directory: Path, fakes_only: bool, lan_bind: str, env: Mappi
             "LAN_BIND": lan_bind,
         }
         print(f"Cartridge simulator: http://{lan_bind}/", flush=True)
+        if hook_note:
+            print(hook_note, flush=True)
         return await _serve(merged)
     finally:
         await sim.stop()
+        if receiver is not None:
+            await receiver.stop()
 
 
 # -- entry point ---------------------------------------------------------------------------------
@@ -300,6 +314,9 @@ def _parser() -> argparse.ArgumentParser:
     sim.add_argument("--dir", default="./sim-data", type=Path, help="where to keep the simulator's files")
     sim.add_argument("--fakes-only", action="store_true", help="start only the fake devices and print the devices file")
     sim.add_argument("--lan-bind", default=DEFAULT_SIM_BIND, metavar="HOST:PORT")
+    sim.add_argument(
+        "--pre-launch-hook", action="store_true", help="give family-room a pre-launch hook and print each one it sends"
+    )
     return parser
 
 
@@ -315,7 +332,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if command == "sync":
         return _run_guarded(lambda: _sync(env, args.device))
     try:
-        return asyncio.run(_simulate(args.dir, args.fakes_only, args.lan_bind, env))
+        return asyncio.run(_simulate(args.dir, args.fakes_only, args.lan_bind, env, args.pre_launch_hook))
     except ConfigError as exc:
         print(exc, file=sys.stderr)
         return 2

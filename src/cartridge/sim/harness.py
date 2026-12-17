@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -27,6 +28,7 @@ class SimDevice:
 class Simulation:
     root: Path  # scratch folder for the caller's files (the devices file, a database)
     devices: list[SimDevice] = field(default_factory=list)
+    pre_launch: dict[str, dict[str, Any]] = field(default_factory=dict)  # device name -> its pre_launch block
 
     async def add(self, fixture: str, port: int = 0) -> SimDevice:
         fake = FakeZaparoo(load_fixture(fixture), HOST, port)
@@ -41,7 +43,7 @@ class Simulation:
 
     def devices_yaml(self) -> str:
         """The devices file (spec 6.1) that points a server at these fakes."""
-        entries = [
+        entries: list[dict[str, Any]] = [
             {
                 "name": d.name,
                 "label": d.fake.name,
@@ -54,6 +56,9 @@ class Simulation:
             }
             for d in self.devices
         ]
+        for entry in entries:
+            if entry["name"] in self.pre_launch:
+                entry["pre_launch"] = dict(self.pre_launch[entry["name"]])
         return yaml.safe_dump({"devices": entries}, sort_keys=False, allow_unicode=True)
 
     def write_devices(self, path: Path) -> Path:

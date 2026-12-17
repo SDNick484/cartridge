@@ -5,6 +5,10 @@ pass; a rejection never touches the device. A token taken at the rate-limit chec
 later check rejects the request or recognises a double tap, since nothing was sent. Only requests
 that passed validation write a ``launches`` row. Messages are sentences naming the device by label
 and the game by title; they never carry a host, path or target ref.
+
+A device's optional pre-launch hook fires once, after every check passed and under the launch lock,
+before the first device call (so before the stop of a replacing launch). A rejected launch sends
+nothing. Its URL never appears in a message, a result or the log.
 """
 
 from __future__ import annotations
@@ -14,14 +18,15 @@ import logging
 import math
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 
 from cartridge.catalog import Catalog, utcnow
-from cartridge.db import Database, DeviceMedia
+from cartridge.db import Database, DeviceMedia, GameRow
 from cartridge.errors import ApiError
 from cartridge.events import EventHub
+from cartridge.hook import HookSender
 from cartridge.ids import is_game_id
 from cartridge.ratelimit import refusal
 from cartridge.registry import DeviceRegistry
@@ -51,6 +56,8 @@ class LaunchService:
         *,
         clock: Callable[[], float] = time.monotonic,
         now: Callable[[], datetime] = utcnow,
+        hooks: HookSender | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self.catalog = catalog
         self.registry = registry
@@ -58,6 +65,8 @@ class LaunchService:
         self.hub = hub
         self._clock = clock
         self._now = now
+        self.hooks = hooks or HookSender()
+        self._sleep = sleep
         self._seen: dict[str, tuple[float, asyncio.Future[dict[str, object]], str, str]] = {}
 
     # -- checks shared by launch and menu ----------------------------------------------------
@@ -134,7 +143,7 @@ class LaunchService:
         future: asyncio.Future[dict[str, object]] = asyncio.get_running_loop().create_future()
         self._seen[req.request_id] = (self._clock() + IDEMPOTENCY_TTL, future, device, req.game)
         try:
-            result = await self._execute(req, label, title, media)
+            result = await self._execute(req, label, row, media)
         except ApiError as exc:
             future.set_exception(exc)
             future.exception()  # mark retrieved: nobody may be waiting
@@ -153,13 +162,15 @@ class LaunchService:
         for key in [k for k, (expires, *_) in self._seen.items() if expires <= now]:
             del self._seen[key]
 
-    async def _execute(self, req: LaunchRequest, label: str, title: str, media: DeviceMedia) -> dict[str, object]:
+    async def _execute(self, req: LaunchRequest, label: str, game: GameRow, media: DeviceMedia) -> dict[str, object]:
         device = req.device
         requested_at = self._now().isoformat(timespec="microseconds")
         outcome, detail = "interrupted", None  # what a cancellation leaves; "ok" is set only on success
+        note: str | None = None
         try:
             async with self.registry.lock(device):
-                await self._call(req, label, title, media)
+                note = await self._pre_launch(device, label, game)
+                await self._call(req, label, game.title, media)
             outcome = "ok"
         except ApiError as exc:
             outcome = exc.code
@@ -176,7 +187,35 @@ class LaunchService:
             except Exception:
                 log.exception("Could not record the launch on %s.", device)
         self.hub.publish({"type": "device", "device": device})
-        return {"device": device, "game": req.game, "started": True}
+        result: dict[str, object] = {"device": device, "game": req.game, "started": True}
+        if note is not None:
+            result["note"] = note
+        return result
+
+    async def _pre_launch(self, device: str, label: str, game: GameRow) -> str | None:
+        """Fire the device's hook, if it has one. Returns a note for the UI when it failed and the launch goes on."""
+        hook = self.registry.pre_launch(device)
+        if hook is None:
+            return None
+        payload: dict[str, object] = {
+            "event": "pre_launch",
+            "device": device,
+            "label": label,
+            "game": {"title": game.title, "system_id": game.system_id, "system_name": game.system_name},
+        }
+        result = await self.hooks.send(device, hook, payload)
+        if result.ok:
+            if hook.wait_seconds > 0:
+                await self._sleep(hook.wait_seconds)
+            return None
+        if hook.on_failure == "abort":
+            raise ApiError(
+                502,
+                "hook_failed",
+                f"{label}'s pre-launch hook did not answer, so {game.title} wasn't started; "
+                "check what receives the hook, or set on_failure: continue.",
+            )
+        return f"Started {game.title} on {label}, but the pre-launch hook did not answer."
 
     async def _call(self, req: LaunchRequest, label: str, title: str, media: DeviceMedia) -> None:
         device = req.device
