@@ -66,7 +66,38 @@
         {
           "tag": "mra",
           "type": "extension"
+        },
+        {
+          "tag": "fighting",
+          "type": "genre"
+        },
+        {
+          "tag": "2",
+          "type": "players"
+        },
+        {
+          "tag": "1991",
+          "type": "year"
+        },
+        {
+          "tag": "capcom",
+          "type": "developer",
+          "label": "Capcom"
+        },
+        {
+          "tag": "cps1",
+          "type": "arcadeboard",
+          "label": "CPS-1"
+        },
+        {
+          "tag": "joystick:8",
+          "type": "input"
         }
+      ],
+      "description": "Eight world warriors fight one on one. Pick a fighter, learn the special moves, and take on the Grand Masters.\n\nUp to two players, side by side or head to head.",
+      "shots": [
+        "screenshot",
+        "titleshot"
       ]
     },
     {
@@ -85,6 +116,32 @@
         {
           "tag": "mra",
           "type": "extension"
+        },
+        {
+          "tag": "platform",
+          "type": "genre"
+        },
+        {
+          "tag": "action:run-and-gun",
+          "type": "genre"
+        },
+        {
+          "tag": "2",
+          "type": "players"
+        },
+        {
+          "tag": "1988",
+          "type": "year"
+        },
+        {
+          "tag": "capcom",
+          "type": "developer",
+          "label": "Capcom"
+        },
+        {
+          "tag": "cps1",
+          "type": "arcadeboard",
+          "label": "CPS-1"
         }
       ]
     },
@@ -104,6 +161,32 @@
         {
           "tag": "mra",
           "type": "extension"
+        },
+        {
+          "tag": "maze",
+          "type": "genre"
+        },
+        {
+          "tag": "2",
+          "type": "players"
+        },
+        {
+          "tag": "1980",
+          "type": "year"
+        },
+        {
+          "tag": "namco",
+          "type": "developer",
+          "label": "Namco"
+        },
+        {
+          "tag": "namco-pacman",
+          "type": "arcadeboard",
+          "label": "Namco Pac-Man"
+        },
+        {
+          "tag": "jp",
+          "type": "region"
         }
       ]
     },

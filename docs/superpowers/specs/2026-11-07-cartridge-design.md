@@ -81,6 +81,15 @@ confirmed on hardware is an `Assumption` (§13).
     `system` object (`system.id`, never a flat `systemId`), and `relativePath` except on
     arcade subsystem rows (§7.1); it also carries `titleId`, `zapScript`, `hasCover` and
     `tags`. Core 2.25.0 on a MiSTer, seen on hardware, 2026-12-16.
+  - `tags` is a list of `{"type", "tag", "label"?}`. Types seen over 7011 rows: `genre` 14819,
+    `players` 14626, `input` 10139, `year` 6839, `developer` 6836, `region` 6800, `arcadeboard`
+    4369, `publisher` 4328 (same device and date). Shapes seen: `{"type": "players", "tag": "2"}`,
+    `{"type": "players", "tag": "simultaneous"}`, `{"type": "genre", "tag": "shmup:v"}`,
+    `{"type": "developer", "tag": "capcom", "label": "Capcom"}`. The form of `year` and
+    `arcadeboard` values was not recorded (ASSUMPTION Z-TAGS).
+  - `media.meta` adds `title.properties["property:description"]` and `availableImageTypes`
+    (`boxart`, `screenshot`, `titleshot`), which `media.image` serves by `imageTypes`
+    (ASSUMPTION Z-META-ABOUT, Z-IMAGE-TYPES).
   - `systems {all: true}`: includes systems whose launcher (core) is unavailable, with
     `mediaCount`.
   - `launchers`.
@@ -177,8 +186,8 @@ Each unit has one job and is testable alone.
 | `targets/zaparoo.py` | `ZaparooTarget`: implements the Protocol over `zaparoo_client` | `zaparoo_client` |
 | `zaparoo_client.py` | WebSocket JSON-RPC client: ids, reconnect/backoff, ping, notifications, **`ALLOWED_METHODS`**, transport seam (`legacy` now, `paired` later). Local copy pending the shared promotion (§11) | aiohttp |
 | `registry.py` | `DeviceRegistry`: config → targets; lookup by name only; status snapshot; per-device locks and rate limits | targets, `ratelimit` |
-| `catalog.py` | Sync each device's index into SQLite; regroup versions (§6.2); availability; history ingest; queries for the API | db, registry, variants |
-| `art.py` | Artwork chain and ranks, local cache, upgrades after sync, versioned art URLs, placeholder tiles, fetch rate limit (§8) | db, registry, gamelist, httpx |
+| `catalog.py` | Sync each device's index into SQLite, with each row's tag metadata; regroup versions (§6.2); availability; history ingest; queries for the API, facets, and a game's About (§10) | db, registry, variants |
+| `art.py` | Artwork chain and ranks, local cache, upgrades after sync, versioned art URLs, placeholder tiles, fetch rate limit (§8); screenshots and title shots under their own kind (§8.5) | db, registry, gamelist, httpx |
 | `gamelist.py` | Read-only share reader: parses ES-style `gamelist.xml` under `ART_SHARE_DIR` and returns contained, size-capped, sniffed image bytes (§8.2) | defusedxml |
 | `launch.py` | The launch/return-to-menu flow and its validation order (§7) | catalog, registry |
 | `hook.py` | `HookSender`: the optional pre-launch webhook POST, its outcome, and keeping its URL out of logs (§7.3, §9.9) | httpx, `logsafe` |
@@ -208,8 +217,10 @@ class LaunchTarget(Protocol):
     def subscribe(self, listener: Callable[[TargetEvent], None]) -> None: ...
 
     async def systems(self) -> list[SystemAvailability]: ...
-    def catalog(self) -> AsyncIterator[CatalogEntry]: ...  # system_id, title, rel_path, abs_path, ref
+    def catalog(self) -> AsyncIterator[CatalogEntry]: ...  # system_id, title, rel_path, abs_path, ref, meta
     async def artwork(self, ref: TargetRef, max_size: int) -> Image | None: ...
+    async def about(self, ref: TargetRef) -> MediaAbout | None: ...  # description, picture kinds (§10)
+    async def image(self, ref: TargetRef, kind: str, max_size: int) -> Image | None: ...  # §8.5
     async def history(self, limit: int) -> list[HistoryEntry]: ...
 
     async def launch(self, ref: TargetRef) -> None: ...   # raises LaunchError subclasses
@@ -351,7 +362,10 @@ same way.
 ```
 systems(id PK, name, manufacturer, release_date)
 games(id PK, system_id → systems, title, sort_title, first_seen, updated_at,
-      group_key, variant_label, variant_rank NULL, is_primary)   -- §6.2; set by regroup
+      group_key, variant_label, variant_rank NULL, is_primary,   -- §6.2; set by regroup
+      year NULL, players NULL, developer NULL)                   -- from tags, §7.1
+game_tags(game_id → games, kind, value, label, PK(game_id, kind, value))   -- kind: genre | board
+game_about(game_id PK → games, description NULL, image_types, fetched_at)  -- what media.meta said, §10
 games_fts  -- FTS5(title) content=games
 device_systems(device, system_id, available INT, media_count INT, synced_at, PK(device, system_id))
 device_media(device, game_id → games, media_ref TEXT, abs_path TEXT, present INT,
@@ -374,6 +388,11 @@ sync_runs(id PK, device, started_at, finished_at, status, seen, added, missing, 
   migration until its next ingest. `game_id` is NULL for a session no catalog game matched; it
   keeps its `system_id` and `media_name`. Stats group sessions per tile: the game's
   `group_key`, or `x:<system>|<lowercased name>` for an unmatched one.
+- Migration 5 added `year`, `players` and `developer` to `games`, and `game_tags` and
+  `game_about`, all empty until the next sync (and the next sheet opened). `players` is the most
+  players a row names; `game_tags` holds each top-level genre and each arcade board with its label.
+  A field a row is silent on keeps what another device's row said, so a device that sends no tags
+  never erases them; a kind of tag a row has (its genres, its boards) replaces that kind.
 - `variant_rank` is a member's place among its group's offered members (0 is the primary,
   and `is_primary` mirrors it); NULL means not offered. Migration 2 added the four columns
   and made every existing game a group of its own (`group_key = id`), and so does inserting
@@ -415,7 +434,15 @@ sync_runs(id PK, device, started_at, finished_at, status, seen, added, missing, 
        games stay under `Arcade`; the subsystems are not separate systems in the UI.
      - Any other row with no usable relative path is skipped with one warning, and a run
        where nothing was usable fails.
-     - Upsert `games` and `device_media`.
+     - Each row's `tags` become the game's metadata (`parse_tags` in `targets/zaparoo.py`,
+       ASSUMPTION Z-TAGS), with no device call beyond the search: `year` (the first four-digit
+       year from 1940 to 2100), `players` (the largest numeric `players` tag; words such as
+       `simultaneous` are ignored), `developer` (the first, by its label), each top-level `genre`
+       (`shmup:v` counts as `shmup`, labelled by a top-level tag's own label, else the value made
+       readable) and each `arcadeboard` (its value, labelled by its label). A value or label longer
+       than 64 characters, or with a control character, `/` or `\`, is dropped, so none can carry a
+       path. Unknown types and rows with no `tags` (Batocera may send none) are harmless.
+     - Upsert `games` (and its metadata, §6.3) and `device_media`.
   3. Mark everything on this device not seen in this run `present = 0`.
   4. **Regroup** (§6.2) in the same transaction: place every game in the catalog, not just
      this device's, because a group can span devices and presence anywhere decides which
@@ -527,7 +554,7 @@ calls `stop`. The UI always confirms first.
 `GET /api/games/random` picks one game for the person to look at; it never launches.
 
 - It takes the list's parameters (`system`, `q`, `favorites`, `played`, `device`, `only_device`,
-  `show_unavailable`, `pinned`), parsed by the code `GET /api/games` uses, so a filter added to the
+  `show_unavailable`, `pinned`, `genre`, `players`, `decade`, `board`), parsed by the code `GET /api/games` uses, so a filter added to the
   list narrows the pick too. It returns one game in the list's shape (§10, with `variants`),
   or 404 `no_match` ("Nothing matches to pick from. Try another search or filter.") when
   nothing passes. An unconfigured `device` is 404 `unknown_device`, as in the list.
@@ -715,6 +742,22 @@ sync, at concurrency 2.
   in §8, and `X-Content-Type-Options: nosniff` (every response carries it, §9.8). The
   remote app shows uploaded covers like any other and has neither route.
 
+### 8.5 Screenshots and title shots
+
+- **What.** The launch sheet's About section (§10) shows a game's screenshot and title shot, when
+  `media.meta` listed them in `availableImageTypes`. They are their own kind, never a cover.
+- **Fetching.** `GET /art/{id}/{kind}` (`kind` is `screenshot` or `titleshot`; anything else is a
+  404) serves the cached picture, else asks each online device that has the game for
+  `media.image {mediaId, imageTypes: [kind], maxSize: 640, delivery: "inline"}` (ASSUMPTION
+  Z-IMAGE-TYPES), one request per game and kind at a time. The type comes from the bytes (PNG,
+  JPEG or WebP), never from the device's word. A device that couldn't answer gets the usual
+  cool-off; a kind no device had is not asked for again for 10 minutes. Nothing found is 404
+  `no_image`.
+- **Cache.** `art/shots/<kind>/<aa>/<game_id>.<ext>`, inside the art cache (left out of
+  snapshots, refetchable) and with no database row. So `has_cover`, recorded misses, the libretro
+  upgrade and uploads never apply to them, and a shot can never replace or be replaced
+  by a cover. Served with an `ETag` and the found-art cache rule.
+
 ---
 
 ## 9. Security model
@@ -725,6 +768,10 @@ sync, at concurrency 2.
      fixture `abs_path` or `rel_path` substring, `/media/`, `ART_SHARE_DIR`, or a
      configured host. It also checks that no variant label contains a folder name of any
      synced path.
+   - Tag values and labels are dropped at sync when they hold `/`, `\` or a control character
+     (§7.1). A description drops the game's own paths (absolute, relative and file name, on every
+     device) and anything shaped like an absolute path before it is stored; the leak test plants
+     a path in a fixture description and walks every About answer.
 2. **No client-chosen targets.** Devices come only from config, and only by name. Every
    launch is validated in the §7.3 order.
 3. **The Zaparoo allow-list.**
@@ -842,6 +889,25 @@ sync, at concurrency 2.
     which filter emptied it and what to do ("No favorites on this system yet. Star a game from its
     sheet.", "Nothing played here yet."). Buttons and a checkbox only: no new route, no stored state, and
     the TV navigation reaches them.
+  - **Metadata chips** (in `#filters`, under the other controls; a system view only, the Others
+    page's systems included): one row each for **Genre**, **Players**, **Decade** and, on
+    `Arcade` only, **Board**, each chip a value from `GET /api/facets` with its tile count. A row
+    with no values is left out. Pressing a chip narrows the grid, pressing it again releases it,
+    one value per row; rows combine with each other and with every filter above, and Surprise me
+    sends them. They belong to the system on screen, so changing the view releases them. Each row
+    scrolls sideways on its own, like the ribbon, so the toolbar wraps on a phone with no sideways
+    page scroll; the chips are buttons the TV navigation reaches, and a redrawn row keeps focus on
+    the same chip. An empty result says to release a chip.
+  - `GET /api/games` and `GET /api/games/random` take `genre=<value>`, `players=<n>` (1 to 99: at
+    least that many), `decade=<year ending in 0>` (that year to nine after it) and
+    `board=<value>`; a value from `/api/facets` (at most 64 printable characters), anything else
+    a 400 `bad_request`. They match a group by its **primary member** (§6.2), not by any member,
+    so a tile and its count agree. Totals and paging count tiles.
+  - `GET /api/facets` takes the same parameters and answers `FacetsDTO`:
+    `{genres, players, decades, boards}`, each a list of `{value, label, count}` (`count` is
+    tiles). Each kind is counted under every filter but its own, so a pressed value keeps its
+    count. `players` lists `N+ players` for each stored N from 2 (a one-player chip would keep
+    every game with the field); `decades` reads `1990s`. Read-only, no device call, both apps.
   - `GET /api/games` and `GET /api/games/random` take `played=yes|no`. `yes` keeps the tiles with at
     least one stored session on any device, `no` the tiles with none, and leaving it out means no
     filter; anything else is a 400 `bad_request`. A tile is played when any of its versions has a
@@ -928,6 +994,23 @@ sync, at concurrency 2.
     mode nothing sits between the D-pad and Play.
   - A large **Play on {label}** button, disabled with a reason when the device is offline,
     the game isn't on it, or no device is selected.
+  - **About**, under Play (so Play stays where it was), for the selected version, from
+    `GET /api/games/{id}/about` (`AboutDTO`: `id`, `year`, `players`, `developer`, `genres`,
+    `boards`, `description`, `images` as `[{kind, url}]`, `online`), asked once per version while
+    the sheet is open. Nothing of it is on the list DTO or the random pick. Read-only: both apps
+    serve it and `/art/{id}/{kind}`; an unknown id is 404 `unknown_game`.
+    - The stored fields (§6.3) need no device. The description and picture kinds come from
+      `media.meta {mediaId}` (ASSUMPTION Z-META-ABOUT) on the first online device that has the
+      game and still knows the ref (one whose `media.meta` names another path is skipped), at
+      most once a week per game, one read at a time per game; the answer is kept in
+      `game_about`.
+    - With no device that has the game online, the section shows what is stored (the fields, and
+      a description kept from an earlier answer) and no images: `images` is empty unless such a
+      device is online. Images are `/art/{id}/{kind}` (§8.5).
+    - The description is plain text: control characters and paths dropped (§9.1), blank runs
+      folded, cut at a word to at most 1,200 characters with "…", and set as text, never HTML
+      (line breaks between paragraphs show). The section holds no control, so the D-pad path to
+      Play is unchanged in TV mode, and it is hidden when there is nothing to say.
   - In the remote app the sheet has no Play button. It shows "Browse only: launch from
     home".
   - Under the art, **Change cover** opens the file picker (`accept` set to the three image
@@ -1035,6 +1118,10 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
     versions. `versions_shelf` (loaded with `sim.add`) has an arcade game with alternates
     under `_alternatives` (one the same set again), a two-disc game and the same ROM in two
     folders.
+  - The `family-room` and `office` rows carry `genre`, `players`, `year` and `developer` tags in the
+    shapes seen on hardware (one game has none), and Super Metroid (USA) a description, a
+    screenshot and a title shot. `arcade_cabinet` (`cartridge simulate --arcade`) adds three
+    Arcade games on two boards (`arcadeboard`), one with a description and both shots.
   - `game-room` is a Batocera device (`/userdata/roms/<folder>/` paths, `megadrive` for
     `Genesis`, `mame` for `Arcade`). It shares three games with `family-room` (and one with
     `office`) at the same path inside the system folder, holds Gunstar Heroes at another
@@ -1068,6 +1155,15 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
     version is played, totals and paging count tiles, the pick honors it, a bad value is a 400 on
     both apps, and the route is walked by the leak test. A browser test stars two games, narrows a
     system, switches systems and walks the empty messages and the hidden controls.
+  - **Metadata (§7.1, §10):** tag parsing over the shapes seen on hardware, unknown and unsafe
+    tags, and rows without tags; each filter, combined filters, the pick, and facet counts by
+    group under every other filter; a row without tags never erases another device's; migration 5;
+    the description's cleaning and cut; About online (one device call, then stored), for a
+    version without a description, offline (stored fields, no images) and with a stale ref; shots
+    cached under their own kind, never touching a cover or an upload, and a remembered miss;
+    the routes on both apps, their refusals, and the leak walk. A browser test filters Arcade by
+    a board and a genre, opens a sheet from Surprise me and sees the description and both shots,
+    and another reaches the chips with a D-pad.
   - **Leak test (§9.1):** no paths or hosts in any API response.
   - **Remote app:** every write route returns 404. No JWT → 403, bad AUD → 403, expired →
     403, valid → 200. Startup refusal without settings.
@@ -1133,6 +1229,9 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
 | Z-HASCOVER | A `media.search` row's `hasCover` is true when `media.image` has art for it, and false when not |
 | Z-HISTORY-PAGES | Without `distinctMedia`, `media.history` returns every session newest first, and `pagination.nextCursor`, passed back as `cursor`, returns the next page |
 | Z-HISTORY-RUNNING | A session still running has no `endedAt`, and a later `media.history` read gives the same `startedAt` with its `endedAt` and final `playTime` |
+| Z-TAGS | `media.search` rows carry `tags` as `{type, tag, label?}`: `year` a four-digit year, `players` a number (or a word), `genre` a value whose top level comes before `:`, `developer` and `arcadeboard` short names |
+| Z-META-ABOUT | `media.meta` gives the description of a game as `title.properties["property:description"]` and its picture kinds as `availableImageTypes` |
+| Z-IMAGE-TYPES | `media.image` with `imageTypes: ["screenshot"]` or `["titleshot"]` returns that kind of picture, never a cover in its place, and an error or empty result when the game has none |
 
 ---
 

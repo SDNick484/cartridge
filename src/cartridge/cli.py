@@ -289,6 +289,7 @@ async def _simulate(
     env: Mapping[str, str],
     pre_launch_hook: bool = False,
     batocera: bool = False,
+    arcade: bool = False,
 ) -> int:
     directory.mkdir(parents=True, exist_ok=True)
     sim = Simulation(directory)
@@ -298,6 +299,8 @@ async def _simulate(
         await sim.add("office")
         if batocera:
             await sim.add("game_room")
+        if arcade:
+            await sim.add("arcade_cabinet")
         if receiver is not None:
             await receiver.start()
             sim.pre_launch["family-room"] = {"url": receiver.url}
@@ -347,6 +350,9 @@ def _parser() -> argparse.ArgumentParser:
         "--pre-launch-hook", action="store_true", help="give family-room a pre-launch hook and print each one it sends"
     )
     sim.add_argument("--batocera", action="store_true", help="also simulate a Batocera machine (game-room)")
+    sim.add_argument(
+        "--arcade", action="store_true", help="also simulate a MiSTer with arcade games and boards (arcade-cabinet)"
+    )
     return parser
 
 
@@ -363,7 +369,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_guarded(lambda: _sync(env, args.device))
     try:
         return asyncio.run(
-            _simulate(args.dir, args.fakes_only, args.lan_bind, env, args.pre_launch_hook, batocera=args.batocera)
+            _simulate(
+                args.dir,
+                args.fakes_only,
+                args.lan_bind,
+                env,
+                args.pre_launch_hook,
+                batocera=args.batocera,
+                arcade=args.arcade,
+            )
         )
     except ConfigError as exc:
         print(exc, file=sys.stderr)

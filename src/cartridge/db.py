@@ -13,13 +13,16 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
 from .ids import sort_title
+from .targets.base import GameMeta
 
 QUICK_CHECK_SECONDS = 60.0  # how long a passing integrity check stands for readiness
+TagKind = Literal["genre", "board"]
+DECADE = 10
 
 _MIGRATIONS = [
     # version 1
@@ -128,12 +131,42 @@ _MIGRATIONS = [
     ALTER TABLE history ADD COLUMN ended_at TEXT;
     CREATE INDEX history_game ON history(game_id);
     """,
+    # version 5: what a row's tags say (spec 6.3, 7.1), and what a device said when a sheet opened (spec 10).
+    """
+    ALTER TABLE games ADD COLUMN year INTEGER;
+    ALTER TABLE games ADD COLUMN players INTEGER;
+    ALTER TABLE games ADD COLUMN developer TEXT;
+    CREATE TABLE game_tags (
+        game_id TEXT NOT NULL REFERENCES games(id),
+        kind TEXT NOT NULL,
+        value TEXT NOT NULL,
+        label TEXT NOT NULL,
+        PRIMARY KEY (game_id, kind, value)
+    );
+    CREATE INDEX game_tags_value ON game_tags(kind, value);
+    CREATE TABLE game_about (
+        game_id TEXT PRIMARY KEY REFERENCES games(id),
+        description TEXT,
+        image_types TEXT NOT NULL,
+        fetched_at TEXT NOT NULL
+    );
+    """,
 ]
 
 
 def _present_anywhere(alias: str) -> str:
     # IN, not a correlated EXISTS: device_media's key starts with device, so EXISTS would scan it once per game.
     return f"{alias}.id IN (SELECT dm.game_id FROM device_media dm WHERE dm.present = 1)"
+
+
+def _primary_where(cond: str) -> str:
+    """A condition on member ``m``: its group's primary member passes ``cond`` (on ``p``). Metadata filters match a
+    group by its primary (spec 10), not by any member, so a tile and its facet counts agree."""
+    return f"m.group_key IN (SELECT p.group_key FROM games p WHERE p.is_primary = 1 AND {cond})"
+
+
+def _tagged(kind: TagKind) -> str:
+    return f"p.id IN (SELECT t.game_id FROM game_tags t WHERE t.kind = '{kind}' AND t.value = ?)"
 
 
 def played_group(alias: str) -> str:
@@ -169,6 +202,49 @@ class GameFilter:
     launchable: bool = False  # with present_on: also only systems whose core the device has (the pick sets it)
     pinned: bool = False  # only the ribbon's systems (the catalog fills ``ribbon``; no ribbon means every system)
     ribbon: tuple[str, ...] = ()  # lower-case system ids of the ribbon; set by the catalog, never by a request
+    # Metadata (spec 10), matched on the group's primary member:
+    genre: str | None = None  # a top-level genre value
+    players: int | None = None  # for at least this many players
+    decade: int | None = None  # a year from this one to nine after it (1990: the 1990s)
+    board: str | None = None  # an arcade board value
+
+
+@dataclass(frozen=True)
+class FacetValue:
+    value: str  # what the filter takes
+    label: str
+    count: int  # tiles
+
+
+@dataclass(frozen=True)
+class Facets:
+    """The metadata a list could narrow by, each value with its tile count under every other filter (spec 10)."""
+
+    genres: list[FacetValue]
+    players: list[FacetValue]  # "at least N": a count includes every tile for more
+    decades: list[FacetValue]
+    boards: list[FacetValue]
+
+
+@dataclass(frozen=True)
+class StoredMeta:
+    """One game's stored metadata: what sync kept from its tags."""
+
+    year: int | None
+    players: int | None
+    developer: str | None
+    genres: list[str]  # labels
+    boards: list[str]  # labels
+
+
+@dataclass(frozen=True)
+class AboutRow:
+    """What a device said about a game when its sheet last opened (spec 10)."""
+
+    game_id: str
+    description: str | None
+    image_types: tuple[str, ...]
+    fetched_at: str
 
 
 @dataclass(frozen=True)
@@ -602,6 +678,10 @@ class Database:
             ("m.id IN (SELECT game_id FROM favorites)", ()) if f.favorites else None,
             (played_group("m") if f.played else f"NOT ({played_group('m')})", ()) if f.played is not None else None,
             (f"lower(m.system_id) IN ({_marks(len(f.ribbon))})", f.ribbon) if f.pinned and f.ribbon else None,
+            (_primary_where(_tagged("genre")), (f.genre,)) if f.genre is not None else None,
+            (_primary_where("p.players >= ?"), (f.players,)) if f.players is not None else None,
+            (_primary_where("p.year BETWEEN ? AND ?"), (f.decade, f.decade + DECADE - 1)) if f.decade else None,
+            (_primary_where(_tagged("board")), (f.board,)) if f.board is not None else None,
         ]
         where = [x for x in filters if x is not None]
         params = [p for _, ps in where for p in ps]
@@ -634,6 +714,37 @@ class Database:
         ).fetchone()
         return None if row is None else self._game_row(row)
 
+    def facets(self, f: GameFilter) -> Facets:
+        """The metadata values of the tiles ``query_games`` would list, counted by group (spec 10).
+
+        Each kind is counted under every filter but its own, so a pressed value keeps its count and the other values
+        of that kind say what choosing them instead would give. A tile counts by its primary member, as it matches.
+        """
+
+        def tags(kind: TagKind, without: GameFilter) -> list[FacetValue]:
+            clause, params = self._tiles_where(without)
+            rows = self._conn.execute(
+                "SELECT t.value, MAX(t.label) AS label, COUNT(DISTINCT g.group_key) AS n "
+                f"FROM games g JOIN game_tags t ON t.game_id = g.id AND t.kind = ?{clause} "
+                "GROUP BY t.value ORDER BY lower(MAX(t.label)), t.value",
+                [kind, *params],
+            ).fetchall()
+            return [FacetValue(r["value"], r["label"], int(r["n"])) for r in rows]
+
+        def counts(column: str, bucket: int, without: GameFilter) -> list[tuple[int, int]]:
+            clause, params = self._tiles_where(without)
+            rows = self._conn.execute(
+                f"SELECT g.{column} / {bucket} * {bucket} AS v, COUNT(DISTINCT g.group_key) AS n "
+                f"FROM games g{clause} AND g.{column} IS NOT NULL GROUP BY v ORDER BY v",
+                params,
+            ).fetchall()
+            return [(int(r["v"]), int(r["n"])) for r in rows]
+
+        exact = counts("players", 1, replace(f, players=None))
+        players = [FacetValue(str(n), f"{n}+ players", sum(c for v, c in exact if v >= n)) for n, _ in exact if n >= 2]
+        decades = [FacetValue(str(d), f"{d}s", c) for d, c in counts("year", DECADE, replace(f, decade=None))]
+        return Facets(tags("genre", replace(f, genre=None)), players, decades, tags("board", replace(f, board=None)))
+
     def presence(self, game_ids: Sequence[str]) -> dict[str, dict[str, PresenceRow]]:
         out: dict[str, dict[str, PresenceRow]] = {}
         if not game_ids:
@@ -657,6 +768,55 @@ class Database:
             "GROUP BY s.id ORDER BY s.name, s.id"
         ).fetchall()
         return [SystemRow(**dict(r)) for r in rows]
+
+    # -- metadata (spec 6.3, 7.1, 10) ----------------------------------------------------------
+
+    def set_game_meta(self, game_id: str, meta: GameMeta) -> None:
+        """Store what a row's tags said. A field the row is silent on keeps what another device's row said, so a
+        device that sends no tags (or fewer) never erases them; a kind of tag the row has replaces that kind."""
+        self._conn.execute(
+            "UPDATE games SET year = COALESCE(?, year), players = COALESCE(?, players), "
+            "developer = COALESCE(?, developer) WHERE id = ?",
+            (meta.year, meta.players, meta.developer, game_id),
+        )
+        for kind, pairs in (("genre", meta.genres), ("board", meta.boards)):
+            if not pairs:
+                continue
+            self._conn.execute("DELETE FROM game_tags WHERE game_id = ? AND kind = ?", (game_id, kind))
+            self._conn.executemany(
+                "INSERT OR REPLACE INTO game_tags(game_id, kind, value, label) VALUES (?, ?, ?, ?)",
+                [(game_id, kind, value, label) for value, label in pairs],
+            )
+
+    def game_meta(self, game_id: str) -> StoredMeta | None:
+        r = self._conn.execute("SELECT year, players, developer FROM games WHERE id = ?", (game_id,)).fetchone()
+        if r is None:
+            return None
+        tags = self._conn.execute(
+            "SELECT kind, label FROM game_tags WHERE game_id = ? ORDER BY kind, lower(label), value", (game_id,)
+        ).fetchall()
+        return StoredMeta(
+            r["year"],
+            r["players"],
+            r["developer"],
+            [t["label"] for t in tags if t["kind"] == "genre"],
+            [t["label"] for t in tags if t["kind"] == "board"],
+        )
+
+    def about(self, game_id: str) -> AboutRow | None:
+        r = self._conn.execute("SELECT * FROM game_about WHERE game_id = ?", (game_id,)).fetchone()
+        if r is None:
+            return None
+        types = tuple(t for t in str(r["image_types"]).split(",") if t)
+        return AboutRow(r["game_id"], r["description"], types, r["fetched_at"])
+
+    def set_about(self, game_id: str, description: str | None, image_types: Sequence[str], fetched_at: str) -> None:
+        self._conn.execute(
+            "INSERT INTO game_about(game_id, description, image_types, fetched_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(game_id) DO UPDATE SET description = excluded.description, "
+            "image_types = excluded.image_types, fetched_at = excluded.fetched_at",
+            (game_id, description, ",".join(image_types), fetched_at),
+        )
 
     # -- favorites, history, launches, art ---------------------------------------------------
 

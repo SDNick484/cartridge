@@ -16,6 +16,11 @@ A cover someone uploaded (spec 8.4) is user data, not cache: it lives in ``uploa
 has ``source = upload``, and it wins over every source. A game with none of its own shows another member's of its
 group (the primary's first). Nothing automatic replaces it: ``Database.set_art`` won't overwrite an upload row, the
 libretro upgrade and the miss retry never match one, and ``_store`` never touches a file an upload row names.
+
+Screenshots and title shots (spec 10) are a kind of their own: ``shot`` asks an online device that has the game for
+exactly that kind and keeps the bytes under ``art_dir/shots/<kind>/``, a refetchable cache with no database row. So no
+cover rule (``has_cover``, the libretro upgrade, misses, uploads) applies to them, and neither kind can ever replace or
+be replaced by a cover.
 """
 
 from __future__ import annotations
@@ -38,7 +43,7 @@ from xml.sax.saxutils import escape
 import anyio
 import httpx
 
-from cartridge.catalog import Catalog, utcnow
+from cartridge.catalog import SHOT_KINDS, Catalog, utcnow
 from cartridge.db import ArtRow, Database
 from cartridge.ratelimit import TokenBucket
 from cartridge.registry import DeviceRegistry
@@ -58,6 +63,8 @@ TOTAL_TIMEOUT = 15.0
 ACQUIRE_TIMEOUT = 5.0
 
 EXTENSIONS = {"image/webp": "webp", "image/png": "png", "image/jpeg": "jpg"}
+SHOT_MAX_SIZE = 640
+SHOT_MISS_SECONDS = 600.0  # a kind no online device could give isn't asked for again for this long
 UPLOAD_BURST = 10  # uploaded covers: one shared bucket (spec 9.6)
 UPLOAD_PER_SECOND = 1 / 5
 
@@ -208,6 +215,8 @@ class ArtCache:
         self._paused_until = 0.0
         self._device_paused: dict[str, float] = {}  # device name -> monotonic time it may be asked again
         self._inflight: dict[str, asyncio.Task[ArtResult]] = {}
+        self._shots: dict[tuple[str, str], asyncio.Task[ArtResult | None]] = {}  # (game id, kind) in flight
+        self._shot_missed: dict[tuple[str, str], float] = {}  # (game id, kind) -> monotonic time to ask again
 
     def _stamp(self, at: datetime | None = None) -> str:
         return (at or self._now()).isoformat(timespec="microseconds")
@@ -240,10 +249,79 @@ class ArtCache:
         await asyncio.gather(*(one(g) for g in game_ids))
 
     async def close(self) -> None:
-        tasks = list(self._inflight.values())
+        tasks = [*self._inflight.values(), *self._shots.values()]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+    # -- screenshots and title shots (spec 10): their own kind, never a cover --------------------------------------
+
+    def _shot_path(self, game_id: str, kind: str, ext: str) -> Path:
+        return self.art_dir / "shots" / kind / game_id[:2] / f"{game_id}.{ext}"
+
+    async def shot(self, game_id: str, kind: str) -> ArtResult | None:
+        """A game's screenshot or title shot, from the cache or an online device that has the game; None when there
+        is none to give now. ``kind`` must be one of ``SHOT_KINDS`` (the route checks it)."""
+        if kind not in SHOT_KINDS:
+            raise ValueError(kind)
+        for ext in dict.fromkeys(EXTENSIONS.values()):
+            try:
+                data = self._shot_path(game_id, kind, ext).read_bytes()
+            except OSError:
+                continue
+            content_type = sniff(data)
+            if content_type is not None:
+                return _result(data, content_type, True)
+        key = (game_id, kind)
+        if self._clock() < self._shot_missed.get(key, 0.0):
+            return None
+        task = self._shots.get(key)
+        if task is None:
+            task = asyncio.create_task(self._fetch_shot(game_id, kind))
+            self._shots[key] = task
+            task.add_done_callback(lambda _: self._shots.pop(key, None))
+        return await asyncio.shield(task)
+
+    async def _fetch_shot(self, game_id: str, kind: str) -> ArtResult | None:
+        answered = False  # a device said it has none, so the miss is worth remembering
+        for name in self.registry.names():
+            target = self.registry.target(name)
+            media = self.db.device_media(name, game_id)
+            if target is None or media is None or not media.present:
+                continue
+            if not self.registry.status(name).online or self._clock() < self._device_paused.get(name, 0.0):
+                continue
+            try:
+                image = await target.image(TargetRef(media.media_ref, media.rel_path), kind, SHOT_MAX_SIZE)
+            except TargetError:
+                self._device_paused[name] = self._clock() + DEVICE_COOL_OFF
+                continue
+            answered = True
+            content_type = sniff(image.data) if image is not None and 0 < len(image.data) <= MAX_BYTES else None
+            if image is None or content_type is None:
+                continue
+            self._keep_shot(game_id, kind, image.data, content_type)
+            return _result(image.data, content_type, True)
+        if answered:
+            self._shot_missed[(game_id, kind)] = self._clock() + SHOT_MISS_SECONDS
+        return None
+
+    def _keep_shot(self, game_id: str, kind: str, data: bytes, content_type: str) -> None:
+        """Cache a shot under its own kind; a copy under another extension goes, so the new one is what is read."""
+        path = self._shot_path(game_id, kind, EXTENSIONS[content_type])
+        tmp = path.with_name(f".{path.name}.tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_bytes(data)
+            tmp.replace(path)
+        except OSError as exc:  # served uncached; the message would carry a server path, so it isn't logged
+            log.warning("Could not cache the %s of %s: %s", kind, game_id, type(exc).__name__)
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+            return
+        for ext in set(EXTENSIONS.values()) - {path.suffix[1:]}:
+            with contextlib.suppress(OSError):
+                self._shot_path(game_id, kind, ext).unlink(missing_ok=True)
 
     def _needs_fetch(self, game_id: str) -> bool:
         if self.db.cover_upload(game_id) is not None:

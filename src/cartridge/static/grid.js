@@ -19,14 +19,27 @@ let fromOthers = false; // a system:<id> view that was opened from the Others pa
 let systems = []; // /api/systems: the pinned ones first, in ribbon order
 let query = "";
 let onlyDevice = true;
-// The narrowing controls in #filters (the device toggle, Favorites only, Played). Kept while moving between views;
-// `setNarrowing` is the one place their state is written and drawn, and `narrowingParams` the one that sends it.
-// A control that would say nothing on a view (Favorites only on Favorites, either on Recently played) is hidden.
-const narrow = { favorites: false, played: "" }; // played: "" (all) | "yes" | "no"
+// The narrowing controls in #filters (the device toggle, Favorites only, Played, and the metadata chips). Favorites
+// only and Played are kept while moving between views; the metadata chips belong to one system and are released when
+// the view changes. `setNarrowing` is the one place their state is written and drawn, and `narrowingParams` the one
+// that sends it. A control that would say nothing on a view (Favorites only on Favorites, either on Recently played,
+// the metadata chips anywhere but a system) is hidden.
+// played: "" (all) | "yes" | "no"; each metadata one: null (any) or a value from /api/facets.
+const narrow = { favorites: false, played: "", genre: null, players: null, decade: null, board: null };
 const SHOWN = {
   favorites: () => !["favorites", "recent", "others"].includes(view),
   played: () => !["recent", "others"].includes(view),
+  facets: () => view.startsWith("system:"),
 };
+// The metadata chips (spec 10): [key in /api/facets, the list's parameter, the row's name]. Boards only on Arcade.
+const FACETS = [
+  ["genres", "genre", "Genre"],
+  ["players", "players", "Players"],
+  ["decades", "decade", "Decade"],
+  ["boards", "board", "Board"],
+];
+const FACET_PARAMS = FACETS.map(([, param]) => param);
+let facets = null; // the last /api/facets answer for the view on screen
 let count = 0;
 let total = null;
 let loading = false;
@@ -140,6 +153,10 @@ function makeCard(system) {
 const activeKey = () => (fromOthers && view.startsWith("system:") ? "others" : view);
 
 function setView(key, viaOthers = false) {
+  if (key !== view) {
+    for (const param of FACET_PARAMS) narrow[param] = null; // another system's values mean nothing here
+    facets = null;
+  }
   view = key;
   fromOthers = viaOthers;
   const active = activeKey();
@@ -189,11 +206,16 @@ function renderOthersChrome() {
 
 /** What narrows the grid right now: the controls that are showing and set. */
 function narrowing() {
-  return {
+  const out = {
     favorites: SHOWN.favorites() && narrow.favorites,
     played: SHOWN.played() ? narrow.played : "",
   };
+  for (const param of FACET_PARAMS) out[param] = SHOWN.facets() ? narrow[param] : null;
+  return out;
 }
+
+const facetSet = (state) => FACET_PARAMS.some((param) => state[param] !== null);
+const onArcade = () => view.toLowerCase() === "system:arcade";
 
 /** Writes a change to the narrowing state (if any), draws the controls for the current view and reloads on a change. */
 function setNarrowing(patch = {}) {
@@ -205,14 +227,85 @@ function setNarrowing(patch = {}) {
   for (const button of ui.playedWrap.querySelectorAll("[data-played]")) {
     button.setAttribute("aria-pressed", String(button.dataset.played === narrow.played));
   }
+  renderFacets();
   if (changed) reload();
 }
 
 /** Adds the narrowing controls' parameters to a list or pick request. */
 function narrowingParams(params) {
-  const { favorites, played } = narrowing();
-  if (favorites) params.set("favorites", "1");
-  if (played) params.set("played", played);
+  const state = narrowing();
+  if (state.favorites) params.set("favorites", "1");
+  if (state.played) params.set("played", state.played);
+  for (const param of FACET_PARAMS) if (state[param] !== null) params.set(param, state[param]);
+}
+
+/**
+ * The metadata chips: one row per kind that has values on this system (a pressed value always shows, even when
+ * nothing is left under the other filters), each chip a value and its tile count. Pressing a chip narrows the grid;
+ * pressing it again releases it. The rows are redrawn on every load, so a focused chip gets focus back by its value.
+ */
+function renderFacets() {
+  const rows = [];
+  if (SHOWN.facets() && facets) {
+    for (const [key, param, name] of FACETS) {
+      if (param === "board" && !onArcade()) continue;
+      const values = [...(facets[key] ?? [])];
+      const pressed = narrow[param];
+      if (pressed !== null && !values.some((v) => v.value === pressed)) values.unshift({ value: pressed, label: pressed, count: 0 });
+      if (values.length === 0) continue;
+      rows.push(
+        el(
+          "div",
+          { class: "facet", role: "group", "aria-label": name, dataset: { facet: param } },
+          el("span", { class: "facet-name", text: name }),
+          el("div", { class: "facet-chips" }, ...values.map((v) => facetChip(param, v, v.value === pressed))),
+        ),
+      );
+    }
+  }
+  const focused = ui.facets.contains(document.activeElement) ? document.activeElement.dataset : null;
+  ui.facets.replaceChildren(...rows);
+  ui.facets.hidden = rows.length === 0;
+  if (focused) {
+    const again = [...ui.facets.querySelectorAll(".facet-chip")].find(
+      (chip) => chip.dataset.param === focused.param && chip.dataset.value === focused.value,
+    );
+    (again ?? ui.facets.querySelector(".facet-chip"))?.focus();
+  }
+}
+
+function facetChip(param, value, pressed) {
+  return el(
+    "button",
+    {
+      type: "button",
+      class: "chip facet-chip",
+      dataset: { param, value: value.value },
+      "aria-pressed": String(pressed),
+      on: { click: () => setNarrowing({ [param]: pressed ? null : value.value }) },
+    },
+    el("span", { text: value.label }),
+    el("span", { class: "facet-count", text: String(value.count) }),
+  );
+}
+
+/** Reads the metadata chips for what the grid shows now (a system view only); a newer load wins. */
+async function loadFacets() {
+  if (!SHOWN.facets()) {
+    facets = null;
+    renderFacets();
+    return;
+  }
+  const mine = generation;
+  let found;
+  try {
+    found = await getJSON(`/api/facets?${filterParams()}`);
+  } catch {
+    return; // the chips stay as they were; the grid still works without them
+  }
+  if (mine !== generation) return;
+  facets = found;
+  renderFacets();
 }
 
 function renderToggle() {
@@ -234,12 +327,13 @@ export function reload() {
   clear(ui.grid);
   clear(ui.empty);
   ui.empty.hidden = true;
-  const { favorites, played } = narrowing();
+  const state = narrowing();
   // The home view: the Continue playing row shows, unless a filter or a search is on.
-  emit("grid-reloaded", { plain: view === "all" && !query && !favorites && !played });
+  emit("grid-reloaded", { plain: view === "all" && !query && !state.favorites && !state.played && !facetSet(state) });
   setNarrowing();
   renderOthersChrome();
   loadMore();
+  loadFacets();
 }
 
 /**
@@ -497,8 +591,12 @@ function showEmpty() {
 
 /** Why a narrowed list is empty and what to do about it; null when no narrowing control is set. */
 function narrowingHint() {
-  const { favorites, played } = narrowing();
+  const state = narrowing();
+  const { favorites, played } = state;
   const here = view.startsWith("system:") ? "on this system" : "here";
+  if (facetSet(state)) {
+    return `No games ${here} match every chip that is pressed. Press one again to release it, or pick another.`;
+  }
   if (favorites && played === "yes") {
     return `No favorites ${here} have been played yet. Choose All or Not played to see them.`;
   }

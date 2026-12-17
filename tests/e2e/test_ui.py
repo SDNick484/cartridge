@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+import time
+import urllib.request
 import uuid
 from collections.abc import Callable
 
@@ -836,4 +838,89 @@ def test_favorites_only_and_played_filters_narrow_a_system_and_stay_set(
     expect(narrowing(page, "yes")).to_have_attribute("aria-pressed", "true")
     narrowing(page, "").click()
     expect(page.locator("#continue")).to_be_visible()  # no filter, no search: the home grid again
+    no_console_problems(page)
+
+
+def wait_for_system(url: str, system_id: str) -> None:
+    """The simulator is ready once one device synced; wait for the one that has this system too."""
+    for _ in range(200):
+        with urllib.request.urlopen(f"{url}/api/systems", timeout=2) as r:
+            if any(s["id"] == system_id for s in json.load(r)):
+                return
+        time.sleep(0.1)
+    raise AssertionError(f"{system_id} never appeared")
+
+
+def facet(page: Page, param: str, value: str) -> Locator:
+    return page.locator(f'#facets .facet-chip[data-param="{param}"][data-value="{value}"]')
+
+
+def test_filter_arcade_by_board_and_read_a_description(arcade_server: str, open_page: OpenPage) -> None:
+    wait_for_system(arcade_server, "Arcade")
+    page = open_page(arcade_server)
+    expect(tiles(page).first).to_be_visible()
+    expect(page.locator("#facets")).to_be_hidden()  # the home grid has no metadata chips
+    chip(page, "system:Arcade").click()
+    expect(tiles(page)).to_have_count(3)  # Street Fighter II, Ghouls'n Ghosts, Pac-Man
+    board = facet(page, "board", "cps1")
+    expect(board).to_have_text(re.compile(r"CPS-1\s*2"))
+    expect(facet(page, "decade", "1980")).to_have_text(re.compile(r"1980s\s*2"))
+    board.click()
+    expect(board).to_have_attribute("aria-pressed", "true")
+    expect(tiles(page)).to_have_count(2)
+    expect(page.locator(".tile", has_text="Pac-Man")).to_have_count(0)
+    fighting = facet(page, "genre", "fighting")
+    fighting.click()  # every chip combines with every other
+    expect(tiles(page)).to_have_count(1)
+    expect(fighting).to_have_attribute("aria-pressed", "true")
+    expect(board).to_have_attribute("aria-pressed", "true")
+    assert page.evaluate("document.documentElement.scrollWidth") <= 412  # the toolbar wraps on a phone
+
+    # Surprise me sends the chips too
+    with page.expect_response(
+        lambda r: "/api/games/random" in r.url and "board=cps1" in r.url and "genre=fighting" in r.url
+    ):
+        page.locator("#surprise").click()
+    expect(page.locator("#sheet-title")).to_have_text("Street Fighter II")
+    about = page.locator("#sheet-about")
+    expect(about).to_contain_text("Eight world warriors fight one on one.")
+    expect(about).to_contain_text("1991 · up to 2 players · Capcom")
+    expect(about).to_contain_text("Genre: Fighting")
+    expect(about).to_contain_text("Board: CPS-1")
+    expect(about.locator("img")).to_have_count(2)
+    page.wait_for_function(
+        "() => [...document.querySelectorAll('#sheet-about img')].every(i => i.complete && i.naturalWidth > 0)"
+    )
+    assert about.locator("button, a, input, [tabindex]").count() == 0  # nothing for the D-pad to land on
+    page.keyboard.press("Escape")
+
+    # pressing a chip again releases it; another system releases them all, and only Arcade has boards
+    fighting.click()
+    expect(tiles(page)).to_have_count(2)
+    chip(page, "system:SNES").click()
+    expect(page.locator('#facets [data-facet="genre"]')).to_be_visible()
+    expect(page.locator('#facets [data-facet="board"]')).to_have_count(0)
+    expect(page.locator("#facets .facet-chip[aria-pressed='true']")).to_have_count(0)
+    expect(tiles(page)).to_have_count(4)  # Super Metroid, Donkey Kong Country, Facade, ActRaiser
+    no_console_problems(page)
+
+
+def test_metadata_chips_with_a_d_pad(arcade_server: str, open_page: OpenPage) -> None:
+    wait_for_system(arcade_server, "Arcade")
+    page = open_page(arcade_server + "/?tv=1", 1920, 1080)
+    expect(tiles(page).first).to_be_visible()
+    chip(page, "system:Arcade").click()
+    expect(tiles(page)).to_have_count(3)
+    expect(facet(page, "board", "cps1")).to_be_visible()
+    chip(page, "all").focus()
+    for _ in range(8):  # down the left edge from the ribbon, past the other controls and rows, to the Board row
+        if page.evaluate("document.activeElement.closest('[data-facet=\"board\"]') !== null"):
+            break
+        page.keyboard.press("ArrowDown")
+    assert page.evaluate("document.activeElement.closest('[data-facet=\"board\"]') !== null")
+    facet(page, "board", "cps1").focus()
+    page.keyboard.press("Enter")
+    expect(facet(page, "board", "cps1")).to_have_attribute("aria-pressed", "true")
+    expect(tiles(page)).to_have_count(2)
+    expect(facet(page, "board", "cps1")).to_be_focused()  # the redrawn row keeps focus on the same chip
     no_console_problems(page)

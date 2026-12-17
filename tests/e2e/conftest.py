@@ -34,10 +34,12 @@ class Server:
         extra_entry: str | None = None,
         pre_launch: dict[str, Any] | None = None,
         settings: dict[str, str] | None = None,
+        simulate: tuple[str, ...] = (),
     ) -> None:
         """`extra_entry` is one more devices.yaml line (e.g. a misconfigured device) served beside the simulated two.
 
         `pre_launch` is a pre_launch block given to family-room. `settings` are env settings for the server.
+        `simulate` are more `cartridge simulate` options (e.g. `--arcade`).
         """
         self.port = _free_port()
         self.url = f"http://127.0.0.1:{self.port}"
@@ -45,7 +47,7 @@ class Server:
         self._fakes: subprocess.Popen[str] | None = None
         plain = extra_entry is None and pre_launch is None
         if plain:
-            cmd = [sys.executable, "-m", "cartridge.cli", "simulate", "--dir", str(directory)]
+            cmd = [sys.executable, "-m", "cartridge.cli", "simulate", "--dir", str(directory), *simulate]
             env = {**os.environ, **settings} if settings else None
         else:
             cmd, env = self._with_extra(directory, extra_entry, pre_launch)
@@ -136,6 +138,14 @@ def fresh_server(tmp_path: Path) -> Iterator[str]:
 def ribbon_server(tmp_path: Path) -> Iterator[str]:
     """Two of the simulator's three systems on the ribbon (the ids are matched without regard to case)."""
     s = Server(tmp_path, settings={"RIBBON_SYSTEMS": "genesis, SNES"})
+    yield s.url
+    s.stop()
+
+
+@pytest.fixture
+def arcade_server(tmp_path: Path) -> Iterator[str]:
+    """The simulator plus arcade-cabinet: Arcade games with genres, players, years and boards."""
+    s = Server(tmp_path, simulate=("--arcade",))
     yield s.url
     s.stop()
 

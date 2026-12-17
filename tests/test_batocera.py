@@ -232,3 +232,14 @@ async def test_a_batocera_session_is_matched_and_counted_as_one_tile(db: Databas
     assert sonic.sessions == 4  # three on the MiSTer and one on Batocera: one tile
     assert sonic.seconds == 1800 + 600 + 1500 + 300
     assert {d.key for d in db.played_by_device(None)} == {"game-room", "family-room"}
+
+
+async def test_a_batocera_row_without_metadata_tags_keeps_the_misters(catalog: Catalog, db: Database) -> None:
+    # game-room syncs after family-room and sends only extension tags (or none): what the MiSTer said stays
+    meta = db.game_meta(METROID)
+    assert meta is not None and (meta.year, meta.developer, meta.genres) == (1994, "Nintendo", ["Action", "Adventure"])
+    batocera_only = ids_titled(db, "Game Room Only Quest")[0]
+    empty = db.game_meta(batocera_only)
+    assert empty is not None and (empty.year, empty.players, empty.genres, empty.boards) == (None, None, [], [])
+    about = await catalog.about(batocera_only)  # media.meta on Batocera has no description: nothing to show
+    assert about is not None and about.description is None and about.images == [] and about.online
