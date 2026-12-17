@@ -45,9 +45,14 @@ HOOK_URLS = tuple(f"http://127.0.0.1:{closed_port()}/api/webhook/{secret}" for s
 
 @pytest.fixture
 async def sim(sim: Simulation) -> Simulation:
-    """The shared simulation, with a pre-launch hook on each device that nothing answers."""
+    """The shared simulation, with a pre-launch hook on each device that nothing answers.
+
+    Plus versions-shelf, whose games have versions under folders (`_alternatives`, a doubled folder), so the
+    variant labels are walked too.
+    """
     sim.pre_launch["family-room"] = {"url": HOOK_URLS[0]}
     sim.pre_launch["office"] = {"url": HOOK_URLS[1], "on_failure": "abort"}
+    await sim.add("versions_shelf")
     return sim
 
 
@@ -241,3 +246,23 @@ async def test_no_response_leaks_a_path_or_host(core: Core, sim: Simulation) -> 
     for title in TITLES:  # the walk ran over real catalog data
         assert any(title in s for s in seen), title
     assert leaks(bodies, needles) == []
+    # a variant label is part of a file name: never a folder of any synced path
+    folders = {
+        seg for (rel,) in core.db._conn.execute("SELECT rel_path FROM device_media") for seg in rel.split("/")[:-1]
+    }
+    labels = [v["label"] for _, body in bodies for v in variants_in(body)]
+    assert "Europe 000620" in labels and "Disc 2" in labels
+    assert [(label, f) for label in labels for f in folders if f.casefold() in label.casefold() or "/" in label] == []
+
+
+def variants_in(value: Any) -> Iterator[dict[str, Any]]:
+    """Every entry of every `variants` list in a decoded JSON value."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "variants" and isinstance(item, list):
+                yield from (v for v in item if isinstance(v, dict))
+            else:
+                yield from variants_in(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from variants_in(item)

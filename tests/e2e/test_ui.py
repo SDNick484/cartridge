@@ -62,6 +62,82 @@ def test_pick_device_then_launch(fresh_server: str, open_page: OpenPage) -> None
     no_console_problems(page)
 
 
+def metroid_versions(page: Page, base: str) -> list[dict[str, object]]:
+    games = page.request.get(f"{base}/api/games?q=metroid").json()["games"]
+    assert len(games) == 1
+    return games[0]["variants"]  # type: ignore[no-any-return]
+
+
+def now_playing_game(page: Page, base: str, device: str) -> object:
+    devices = page.request.get(f"{base}/api/devices").json()
+    playing = next(d for d in devices if d["name"] == device)["now_playing"]
+    return playing and playing["game"]
+
+
+def test_one_tile_per_game_pick_a_version_and_launch(fresh_server: str, open_page: OpenPage) -> None:
+    page = open_page(fresh_server)
+    usa, europe = metroid_versions(page, fresh_server)
+    pick_device(page, "Office")
+    page.get_by_label("Only games for Office").uncheck()
+    page.locator("#search").fill("metroid")
+    expect(tiles(page)).to_have_count(1)  # two files, one game
+    expect(tiles(page).first).to_contain_text("2 versions")
+    open_game(page, "Super Metroid")
+    picker = page.locator("#sheet-versions")
+    expect(picker.get_by_role("button")).to_have_text(["USA", "Europe"])
+    expect(picker.get_by_role("button", name="USA")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#play")).to_be_enabled()
+    picker.get_by_role("button", name="Europe").click()
+    expect(picker.get_by_role("button", name="Europe")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#play")).to_be_disabled()  # that version isn't on Office
+    expect(page.locator("#play-reason")).to_have_text("Super Metroid (Europe) isn't on Office.")
+    expect(page.locator("#sheet-devices")).to_contain_text("Office: not on this device")
+    page.keyboard.press("Escape")
+    pick_device(page, "Family Room")
+    open_game(page, "Super Metroid")
+    picker.get_by_role("button", name="Europe").click()
+    page.locator("#play").click()
+    expect(page.locator("#toast")).to_contain_text("Started Super Metroid (Europe) on Family Room.")
+    page.wait_for_function(
+        "id => fetch('/api/devices').then(r => r.json())"
+        ".then(ds => ds.some(d => d.now_playing && d.now_playing.game === id))",
+        arg=europe["id"],
+    )
+    assert now_playing_game(page, fresh_server, "family-room") == europe["id"] != usa["id"]
+    no_console_problems(page)
+
+
+def test_version_picker_with_a_d_pad(fresh_server: str, open_page: OpenPage) -> None:
+    page = open_page(fresh_server + "/?tv=1", 1920, 1080)
+    _usa, europe = metroid_versions(page, fresh_server)
+    pick_device(page, "Family Room")
+    page.locator("#search").fill("metroid")
+    expect(tiles(page)).to_have_count(1)
+    tiles(page).first.focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#game-sheet")).to_be_visible()
+    expect(page.locator("#play")).to_be_focused()
+    for _ in range(6):  # up from Play until a version has focus
+        if page.evaluate("document.activeElement.classList.contains('version')"):
+            break
+        page.keyboard.press("ArrowUp")
+    for _ in range(3):
+        if page.evaluate("document.activeElement.dataset.id") == europe["id"]:
+            break
+        page.keyboard.press("ArrowRight")
+    assert page.evaluate("document.activeElement.dataset.id") == europe["id"]
+    page.keyboard.press("Enter")
+    focused = page.locator("#sheet-versions button:focus")
+    expect(focused).to_have_attribute("aria-pressed", "true")  # still focused after the re-render
+    for _ in range(6):
+        if page.evaluate("document.activeElement.id") == "play":
+            break
+        page.keyboard.press("ArrowDown")
+    page.keyboard.press("Enter")
+    expect(page.locator("#toast")).to_contain_text("Started Super Metroid (Europe) on Family Room.")
+    no_console_problems(page)
+
+
 def test_unanswered_pre_launch_hook_still_launches_with_a_note(
     unanswered_hook_server: str, open_page: OpenPage
 ) -> None:

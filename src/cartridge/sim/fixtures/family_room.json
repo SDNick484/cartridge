@@ -153,6 +153,25 @@
           "type": "extension"
         }
       ]
+    },
+    {
+      "mediaId": 7,
+      "titleId": 7,
+      "name": "Super Metroid",
+      "system": {
+        "id": "SNES",
+        "name": "Super Nintendo"
+      },
+      "path": "/media/fat/games/SNES/Super Metroid (Europe).sfc",
+      "relativePath": "SNES/Super Metroid (Europe).sfc",
+      "zapScript": "SNES/Super Metroid (Europe).sfc",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "sfc",
+          "type": "extension"
+        }
+      ]
     }
   ],
   "history": [

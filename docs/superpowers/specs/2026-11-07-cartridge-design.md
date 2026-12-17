@@ -167,12 +167,13 @@ Each unit has one job and is testable alone.
 |---|---|---|
 | `config.py` | Load `/etc/conf.d/cartridge` env + `devices.yaml`; validate; problems as sentences. Frozen dataclasses | PyYAML |
 | `ids.py` | Game id derivation and validation (§6.2) | stdlib |
+| `variants.py` | Versions of a game: group key, primary-member order, variant labels (§6.2). Pure | stdlib |
 | `db.py` | SQLite schema, migrations (`PRAGMA user_version`), typed query functions; WAL; FTS5 | sqlite3 |
 | `targets/base.py` | `LaunchTarget` Protocol, `DeviceStatus`, `CatalogEntry`, `HistoryEntry`, `TargetRef`, `LaunchError` hierarchy | — |
 | `targets/zaparoo.py` | `ZaparooTarget`: implements the Protocol over `zaparoo_client` | `zaparoo_client` |
 | `zaparoo_client.py` | WebSocket JSON-RPC client: ids, reconnect/backoff, ping, notifications, **`ALLOWED_METHODS`**, transport seam (`legacy` now, `paired` later). Local copy pending the shared promotion (§11) | aiohttp |
 | `registry.py` | `DeviceRegistry`: config → targets; lookup by name only; status snapshot; per-device locks and rate limits | targets, `ratelimit` |
-| `catalog.py` | Sync each device's index into SQLite; availability; history ingest; queries for the API | db, registry |
+| `catalog.py` | Sync each device's index into SQLite; regroup versions (§6.2); availability; history ingest; queries for the API | db, registry, variants |
 | `art.py` | Artwork chain and ranks, local cache, upgrades after sync, versioned art URLs, placeholder tiles, fetch rate limit (§8) | db, registry, gamelist, httpx |
 | `gamelist.py` | Read-only share reader: parses ES-style `gamelist.xml` under `ART_SHARE_DIR` and returns contained, size-capped, sniffed image bytes (§8.2) | defusedxml |
 | `launch.py` | The launch/return-to-menu flow and its validation order (§7) | catalog, registry |
@@ -309,11 +310,43 @@ devices:
     `fbneo/x.zip`) are one game on that device; the row listed last is the one launched.
   - A fixture test with one simulated MiSTer and one simulated Batocera device pins this.
 
+**Versions of a game.** A game id still names one file: launch, favorites, history,
+artwork and `device_media` all work per id. Grouping is a layer above it, because one game
+often has several files (measured on one MiSTer: about 2,480 of 6,060 entries repeat a
+title, mostly arcade alternates under `_alternatives`, then the same ROM in two folders,
+multi-disc games and regional variants). `variants.py` holds the rules; they read only the
+title and the system-relative `rel_path`, so a re-sync of the same files places them the
+same way.
+
+- **Group.** `group_key = base32(sha256(system_id + "\0" + group_title)[:10])`, where
+  `group_title` is the title with any `(...)` or `[...]` part removed, case folded,
+  accents dropped and spaces collapsed. Zaparoo's `name` already drops the file name's tags,
+  so "Raiden II (US, set 1).mra" and its 40 alternates share one group. Leading articles
+  are kept ("The Same" and "Same" are two games). A group never spans systems.
+- **Variant label.** What the file name says beside the title: each comma-separated part of
+  every `(...)` and `[...]` in the last path segment (minus its extension), joined with
+  ", ". `Chrono Cross (USA) (Disc 2).chd` gives `USA, Disc 2`. A name with no brackets gives
+  what follows the title, if the name starts with it. Only the file name is read, so a label
+  never carries a folder or a path. Within a group, the parts every offered member shares are
+  dropped (`Disc 1`, `Disc 2`), unless that would leave one member's label empty; a member
+  whose name says nothing is labelled with its title. The row's `tags` are not used: the
+  file name carried every distinction measured, and the tag values are unverified.
+- **Order and primary member.** Members are ordered by: not under an `_alternatives` path
+  segment; lowest disc number (`Disc N`, none counts as 0); preferred region (USA, then
+  World, then Europe, then Japan, then anything; read from the first word of each label
+  part, so `US, set 1` and `Europe 000620` count); shortest `rel_path`; then `rel_path`
+  order. The first offered member is the **primary member**: the group's tile.
+- **Offered members.** The members present on some device (all of them when none is), minus
+  any whose own label equals a better-placed member's label: the same file reachable in two
+  folders collapses to the first. Members not offered are still games (their ids launch and
+  star like any other) but no tile or picker shows them.
+
 ### 6.3 SQLite schema (`/var/lib/cartridge/cartridge.db`)
 
 ```
 systems(id PK, name, manufacturer, release_date)
-games(id PK, system_id → systems, title, sort_title, first_seen, updated_at)
+games(id PK, system_id → systems, title, sort_title, first_seen, updated_at,
+      group_key, variant_label, variant_rank NULL, is_primary)   -- §6.2; set by regroup
 games_fts  -- FTS5(title) content=games
 device_systems(device, system_id, available INT, media_count INT, synced_at, PK(device, system_id))
 device_media(device, game_id → games, media_ref TEXT, abs_path TEXT, present INT,
@@ -330,6 +363,12 @@ sync_runs(id PK, device, started_at, finished_at, status, seen, added, missing, 
 - **Games are never deleted.** A game not seen on a device in the latest sync gets
   `present = 0` there. A game present nowhere is hidden unless "show unavailable" is on.
 - "Last launched" on a device card is the newest `launches` row with outcome `ok`.
+- `variant_rank` is a member's place among its group's offered members (0 is the primary,
+  and `is_primary` mirrors it); NULL means not offered. Migration 2 added the four columns
+  and made every existing game a group of its own (`group_key = id`), and so does inserting
+  a new game; the regroup in the same sync, or at startup, places it. The grid, search,
+  favorites filter, paging and system counts all count groups: one row per group, its
+  primary, when any offered member passes every filter.
 
 ---
 
@@ -366,8 +405,13 @@ sync_runs(id PK, device, started_at, finished_at, status, seen, added, missing, 
      - Any other row with no usable relative path is skipped with one warning, and a run
        where nothing was usable fails.
      - Upsert `games` and `device_media`.
-  3. Mark everything on this device not seen in this run `present = 0`. Write `sync_runs`.
-     Push `sync.finished` on the EventHub.
+  3. Mark everything on this device not seen in this run `present = 0`.
+  4. **Regroup** (§6.2) in the same transaction: place every game in the catalog, not just
+     this device's, because a group can span devices and presence anywhere decides which
+     members are offered. Only rows whose placement changed are written. The catalog also
+     regroups once when it starts, so a database migrated from before grouping is grouped
+     while every device is offline.
+  5. Write `sync_runs`. Push `sync.finished` on the EventHub.
 - Cartridge never calls `media.generate`; reindexing is done on the device.
 - If no device has synced yet, the UI explains how to index (README link). If the latest
   run failed, the device card shows the error sentence and the last good time.
@@ -389,6 +433,9 @@ sync_runs(id PK, device, started_at, finished_at, status, seen, added, missing, 
 ### 7.3 Launch
 
 Request: `POST /api/launch {device, game, replace: bool, request_id: uuid}`. LAN app only.
+`game` is the id of one file: the version picked on the sheet (§10), which need not be its
+group's primary member. There is no separate route for versions, and the checks below are
+the same for every member (check 4 and 5 look at that member, not the group).
 
 Validation happens in this order, and nothing reaches a device until every check passes. A
 test asserts that the fake recorded zero calls for each rejection.
@@ -564,7 +611,8 @@ sync, at concurrency 2.
    - API DTOs are explicit `TypedDict`s with no path, ref or host fields.
    - A test walks every JSON response, both apps and all fixtures, and fails if it finds any
      fixture `abs_path` or `rel_path` substring, `/media/`, `ART_SHARE_DIR`, or a
-     configured host.
+     configured host. It also checks that no variant label contains a folder name of any
+     synced path.
 2. **No client-chosen targets.** Devices come only from config, and only by name. Every
    launch is validated in the §7.3 order.
 3. **The Zaparoo allow-list.**
@@ -650,8 +698,13 @@ sync, at concurrency 2.
   - The server **always** requires `device`; the browser's choice is a convenience, never an
     implicit target.
 - **Grid.**
-  - Box art with a fixed 3:4 frame (`object-fit: contain`), title below it, lazy-loaded
-    images.
+  - One tile per game (a group, §6.2): the primary member's box art in a fixed 3:4 frame
+    (`object-fit: contain`), title below it, lazy-loaded images, and "N versions" when the
+    group offers more than one.
+  - A tile is a favorite when any member is, and available on a device when any member is
+    (the union of the members' availability).
+  - Recently played shows a group once, at its newest entry; its sheet opens on the version
+    that was played.
   - At least 3 columns at 412 px with no horizontal scroll; more columns as the width grows.
   - Filter chips: systems (only those with present games), Favorites, Recently played, A–Z.
     Pressing the active chip again releases it and returns to the all-games view.
@@ -659,6 +712,12 @@ sync, at concurrency 2.
     ("not on this device", "core not installed").
 - **Game sheet.**
   - Art, title, system, which devices have it, and a star.
+  - A game with one offered version looks as above. With several, a **Version** picker (one
+    button per version, primary first, preselected, discs in order) sits under the system.
+    The art, the device list, the reason Play is disabled, the star and Play all follow the
+    selected version: Play launches its id through `POST /api/launch`, and the star stars
+    it. The API gives each game `variants: [{id, label, favorite, devices}]`, and
+    `GET /api/games/{id}` answers for any member's id with its group.
   - A large **Play on {label}** button, disabled with a reason when the device is offline,
     the game isn't on it, or no device is selected.
   - In the remote app the sheet has no Play button. It shows "Browse only: launch from
@@ -666,7 +725,8 @@ sync, at concurrency 2.
 - **TV.**
   - A "TV mode" toggle, also turned on by `?tv=1`, adds larger tiles, a visible focus ring,
     and spatial arrow-key navigation (`focus.js`).
-  - Enter selects; Escape and Backspace close a sheet.
+  - Enter selects; Escape and Backspace close a sheet. The version picker is plain buttons,
+    so arrows reach it and Enter picks; focus stays on the picked button.
   - Every control is reachable without a pointer.
 - **Live updates.** One SSE stream (`/api/events`) carries device status, now-playing and
   sync events, and the client reconnects with backoff.
@@ -741,7 +801,11 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
   categories, and reindex (new media ids).
   - Fixtures: `family-room` and `office` share most games. `office` lacks one core, one ROM
     is on `family-room` only, and one fixture game has awkward characters (`&`, `:`, a
-    non-ASCII letter).
+    non-ASCII letter). `family-room` also has a second region of one game (Super
+    Metroid, Europe), so the default simulator and the browser test show a game with two
+    versions. `versions_shelf` (loaded with `sim.add`) has an arcade game with alternates
+    under `_alternatives` (one the same set again), a two-disc game and the same ROM in two
+    folders.
   - `game-room` is a Batocera device (`/userdata/roms/<folder>/` paths, `megadrive` for
     `Genesis`, `mame` for `Arcade`). It shares three games with `family-room` (and one with
     `office`) at the same path inside the system folder, holds Gunstar Heroes at another
@@ -749,6 +813,9 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
 - **Must-have tests:**
   - **Identity:** the same ROM on two fixture devices gets one `game_id`, and the id is
     stable across a reindex.
+  - **Versions (§6.2):** the group key, the primary-member order and label extraction over
+    the measured file names; counts, paging and search by group; a re-sync keeps the same
+    primary; launching a version that isn't the primary.
   - **Leak test (§9.1):** no paths or hosts in any API response.
   - **Remote app:** every write route returns 404. No JWT → 403, bad AUD → 403, expired →
     403, valid → 200. Startup refusal without settings.

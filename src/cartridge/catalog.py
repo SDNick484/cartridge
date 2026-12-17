@@ -9,6 +9,10 @@ Timestamps are UTC ISO-8601 with microseconds.
 
 The same class also ingests each device's play history, resolves what is playing to a catalog game,
 and answers the catalog queries the API serves, so every caller sees one game the same way.
+
+Versions of a game (spec 6.2) are placed by ``regroup``, inside each run's transaction after
+``mark_missing`` (presence decides which members are offered) and once when the catalog is built,
+so a database migrated from before grouping is grouped even while every device is offline.
 """
 
 from __future__ import annotations
@@ -21,12 +25,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
-from cartridge.db import Database, GameRow, HistoryRow
+from cartridge.db import Database, GameRow, GroupingRow, HistoryRow
 from cartridge.events import EventHub
 from cartridge.ids import game_id
 from cartridge.ratelimit import KeyedTokenBucket
 from cartridge.registry import DeviceRegistry
 from cartridge.targets.base import CatalogEntry, SystemAvailability, TargetError
+from cartridge.variants import Member, arrange, group_key
 
 log = logging.getLogger(__name__)
 
@@ -65,13 +70,26 @@ class Availability:
 
 
 @dataclass(frozen=True)
+class VariantItem:
+    """One offered member of a group: a game id the sheet can launch, star and show availability for."""
+
+    id: str
+    label: str
+    favorite: bool
+    availability: dict[str, Availability]
+
+
+@dataclass(frozen=True)
 class GameItem:
+    """A group as one tile: the primary member's id and title, availability and favorite over every member."""
+
     id: str
     title: str
     system_id: str
     system_name: str
     favorite: bool
     availability: dict[str, Availability]
+    variants: list[VariantItem]
 
 
 @dataclass(frozen=True)
@@ -117,6 +135,15 @@ class SyncResult:
     error: str | None
 
 
+def _union(per_member: list[Availability]) -> Availability:
+    """A tile's availability on one device: available when any member is, else the most specific reason."""
+    if any(a.available for a in per_member):
+        return Availability(True, None)
+    if any(a.reason == "core_missing" for a in per_member):
+        return Availability(False, "core_missing")
+    return Availability(False, "not_on_device")
+
+
 class SyncRateLimited(Exception):
     def __init__(self, wait: float) -> None:
         super().__init__(f"A sync was requested too recently; try again in {max(wait, 1):.0f}s.")
@@ -139,6 +166,8 @@ class Catalog:
         self._now = now
         self._running: dict[str, asyncio.Task[SyncResult]] = {}
         self._sync_now = KeyedTokenBucket(SYNC_NOW_BURST, SYNC_NOW_REFILL_PER_SECOND, clock=clock)
+        with self.db.transaction():
+            self.regroup()
 
     def _stamp(self) -> str:
         return self._now().isoformat(timespec="microseconds")
@@ -190,6 +219,7 @@ class Catalog:
             with self.db.transaction():
                 added = self._apply(device, systems, entries, started)
                 missing = self.db.mark_missing(device, started)
+                self.regroup()
         except TargetError as exc:
             error = str(exc)
         except Exception:
@@ -228,6 +258,25 @@ class Catalog:
                 added += 1
             self.db.upsert_device_media(device, gid, e.ref.token, e.abs_path, e.rel_path, stamp)
         return added
+
+    def regroup(self) -> int:
+        """Place every game in its group (spec 6.2) and store what changed; returns how many games changed.
+
+        Runs over the whole catalog, not one device's entries: a group can span devices, and presence on any
+        of them decides which members are offered. Call it inside a transaction.
+        """
+        groups: dict[str, list[GroupingRow]] = {}
+        for row in self.db.grouping_rows():
+            groups.setdefault(group_key(row.system_id, row.title), []).append(row)
+        changed: list[tuple[str, str, int | None, str]] = []
+        for key, rows in groups.items():
+            placed = arrange([Member(r.id, r.title, r.rel_path, r.present) for r in rows])
+            for r in rows:
+                p = placed[r.id]
+                if (r.group_key, r.variant_label, r.variant_rank, r.is_primary) != (key, p.label, p.rank, p.primary):
+                    changed.append((key, p.label, p.rank, r.id))
+        self.db.set_grouping(changed)
+        return len(changed)
 
     # -- history and now playing (spec 7.2) --------------------------------------------------
 
@@ -296,22 +345,42 @@ class Catalog:
         return [n for n in self.registry.names() if self.registry.target(n) is not None]
 
     def _game_items(self, rows: list[GameRow]) -> list[GameItem]:
-        ids = [r.id for r in rows]
+        """Tiles for primary rows: each with its group's offered members, in the sheet's order."""
+        members: dict[str, list[GameRow]] = {}
+        for m in self.db.group_members([r.group_key for r in rows]):
+            members.setdefault(m.group_key, []).append(m)
+        ids = [r.id for r in rows] + [m.id for ms in members.values() for m in ms]
         presence = self.db.presence(ids)
         favorites = self.db.favorite_ids(ids)
         devices = self._target_devices()
+
+        def availability(game_id: str) -> dict[str, Availability]:
+            out: dict[str, Availability] = {}
+            for d in devices:
+                p = presence.get(game_id, {}).get(d)
+                if p is None or not p.present:
+                    out[d] = Availability(False, "not_on_device")
+                elif not p.system_available:
+                    out[d] = Availability(False, "core_missing")
+                else:
+                    out[d] = Availability(True, None)
+            return out
+
         items: list[GameItem] = []
         for r in rows:
-            availability: dict[str, Availability] = {}
-            for d in devices:
-                p = presence.get(r.id, {}).get(d)
-                if p is None or not p.present:
-                    availability[d] = Availability(False, "not_on_device")
-                elif not p.system_available:
-                    availability[d] = Availability(False, "core_missing")
-                else:
-                    availability[d] = Availability(True, None)
-            items.append(GameItem(r.id, r.title, r.system_id, r.system_name, r.id in favorites, availability))
+            group = members.get(r.group_key) or [r]  # a primary is always offered; the fallback is belt and braces
+            variants = [VariantItem(m.id, m.variant_label, m.id in favorites, availability(m.id)) for m in group]
+            items.append(
+                GameItem(
+                    r.id,
+                    r.title,
+                    r.system_id,
+                    r.system_name,
+                    any(v.favorite for v in variants),
+                    {d: _union([v.availability[d] for v in variants]) for d in devices},
+                    variants,
+                )
+            )
         return items
 
     def games(
@@ -340,8 +409,11 @@ class Catalog:
         return GamePage(self._game_items(rows), total)
 
     def game(self, game_id: str) -> GameItem | None:
+        """The tile of the group ``game_id`` belongs to; any member's id finds it."""
         row = self.db.game(game_id)
-        return None if row is None else self._game_items([row])[0]
+        if row is None:
+            return None
+        return self._game_items([self.db.primary_of(row.group_key) or row])[0]
 
     def systems(self) -> list[SystemItem]:
         return [SystemItem(s.id, s.name, s.manufacturer, s.game_count) for s in self.db.systems_with_games()]

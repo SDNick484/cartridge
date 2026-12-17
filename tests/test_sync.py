@@ -44,10 +44,10 @@ async def test_identity_across_devices(sim: Simulation, db: Database, registry: 
     cat, _ = make(db, registry)
     assert (await cat.sync("family-room")).status == "ok"
     assert (await cat.sync("office")).status == "ok"
-    for title in ("Super Metroid", "Façade & Friends: Part II"):
-        rows = db._conn.execute("SELECT id FROM games WHERE title = ?", (title,)).fetchall()
+    for system, rel in (("SNES", "Super Metroid (USA).sfc"), ("SNES", "Façade & Friends - Part II (USA).sfc")):
+        gid = game_id(system, rel)
+        rows = db._conn.execute("SELECT id FROM games WHERE id = ?", (gid,)).fetchall()
         assert len(rows) == 1
-        gid = rows[0]["id"]
         presence = db.presence([gid])[gid]
         assert presence["family-room"].present and presence["office"].present
 

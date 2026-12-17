@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Literal, TypedDict
 
 from cartridge import __version__
-from cartridge.catalog import GameItem, RecentItem, SyncState, SystemItem
+from cartridge.catalog import Availability, GameItem, RecentItem, SyncState, SystemItem
 from cartridge.core import Core
 
 Mode = Literal["lan", "remote"]
@@ -75,13 +75,21 @@ class AvailabilityDTO(TypedDict):
     reason: str | None
 
 
+class VariantDTO(TypedDict):
+    id: str  # a game id: launch, star and art take it like any other
+    label: str  # from the file name only, never a path or folder
+    favorite: bool
+    devices: dict[str, AvailabilityDTO]
+
+
 class GameDTO(TypedDict):
-    id: str
+    id: str  # the group's primary member
     title: str
     system_id: str
     system_name: str
-    favorite: bool
-    devices: dict[str, AvailabilityDTO]
+    favorite: bool  # any member is a favorite
+    devices: dict[str, AvailabilityDTO]  # the union over members
+    variants: list[VariantDTO]  # the offered members, primary first; one entry for a game with one version
 
 
 class GamePageDTO(TypedDict):
@@ -155,6 +163,10 @@ def system_dto(s: SystemItem) -> SystemDTO:
     return SystemDTO(id=s.id, name=s.name, manufacturer=s.manufacturer, game_count=s.game_count)
 
 
+def _devices(availability: dict[str, Availability]) -> dict[str, AvailabilityDTO]:
+    return {d: AvailabilityDTO(available=a.available, reason=a.reason) for d, a in availability.items()}
+
+
 def game_dto(item: GameItem) -> GameDTO:
     return GameDTO(
         id=item.id,
@@ -162,7 +174,11 @@ def game_dto(item: GameItem) -> GameDTO:
         system_id=item.system_id,
         system_name=item.system_name,
         favorite=item.favorite,
-        devices={d: AvailabilityDTO(available=a.available, reason=a.reason) for d, a in item.availability.items()},
+        devices=_devices(item.availability),
+        variants=[
+            VariantDTO(id=v.id, label=v.label, favorite=v.favorite, devices=_devices(v.availability))
+            for v in item.variants
+        ],
     )
 
 
