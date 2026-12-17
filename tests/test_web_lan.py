@@ -934,7 +934,16 @@ async def test_random_game_makes_no_device_call_and_changes_nothing(lan: httpx.A
 async def test_stats_over_each_period(lan: httpx.AsyncClient, core: Core) -> None:
     # The simulated devices' sessions are from November 2026: only all time reaches them.
     everything = (await lan.get("/api/stats", params={"period": "all"})).json()
-    assert set(everything) == {"period", "totals", "most_time", "most_sessions", "systems", "devices", "recent"}
+    assert set(everything) == {
+        "period",
+        "totals",
+        "most_time",
+        "most_sessions",
+        "systems",
+        "devices",
+        "recent",
+        "library",
+    }
     assert everything["period"] == "all"
     assert everything["totals"] == {"seconds": 2700 + 600 + 1500 + 300 + 1200, "sessions": 5, "games": 3}
     assert [g["title"] for g in everything["most_time"]] == ["Super Metroid", "Sonic the Hedgehog", "Contra"]
@@ -956,6 +965,48 @@ async def test_stats_over_each_period(lan: httpx.AsyncClient, core: Core) -> Non
     week = (await lan.get("/api/stats", params={"period": "7d"})).json()
     assert week["totals"] == {"seconds": 120, "sessions": 1, "games": 1}
     assert week["recent"][0]["ended_at"] is None  # a session still running
+
+
+async def test_stats_library_block_is_the_whole_library_for_every_period(lan: httpx.AsyncClient, core: Core) -> None:
+    blocks = [(await lan.get("/api/stats", params={"period": p})).json()["library"] for p in ("7d", "30d", "all")]
+    assert blocks[0] == blocks[1] == blocks[2]  # the period does not change it
+    lib = blocks[0]
+    # The two simulated devices: Super Metroid has two versions on one of them; each has one game the other lacks.
+    assert lib["totals"] == {"systems": 3, "games": 7, "versions": 8, "favorites": 0, "played": 3, "never_played": 4}
+    assert [(s["id"], s["games"], s["versions"], s["played"]) for s in lib["systems"]] == [
+        ("SNES", 3, 4, 1),
+        ("Genesis", 2, 2, 1),
+        ("NES", 2, 2, 1),
+    ]
+    assert [(d["name"], d["games"], d["only_here"]) for d in lib["devices"]] == [
+        ("family-room", 6, 1),
+        ("office", 6, 1),
+    ]
+    assert set(lib) == {"totals", "systems", "devices", "covers"}
+    assert set(lib["totals"]) == {"systems", "games", "versions", "favorites", "played", "never_played"}
+    assert lib["totals"]["played"] + lib["totals"]["never_played"] == lib["totals"]["games"]
+    assert all(set(s) == {"id", "name", "icon_url", "games", "versions", "played", "favorites"} for s in lib["systems"])
+    assert [s["games"] for s in lib["systems"]] == sorted((s["games"] for s in lib["systems"]), reverse=True)
+    assert sum(s["games"] for s in lib["systems"]) == lib["totals"]["games"]
+    assert lib["totals"]["systems"] == len(lib["systems"])
+    assert lib["totals"]["versions"] >= lib["totals"]["games"]
+    assert [(d["name"], d["label"]) for d in lib["devices"]] == [("family-room", "Family Room"), ("office", "Office")]
+    assert all(set(d) == {"name", "label", "games", "only_here", "last_good_sync_at"} for d in lib["devices"])
+    assert all(d["last_good_sync_at"] for d in lib["devices"])
+    assert set(lib["covers"]) == {"uploaded", "found", "generated", "not_looked_up"}
+    assert sum(lib["covers"].values()) == lib["totals"]["games"]
+    # It agrees with the other routes: the systems list and the grid.
+    listed = {s["id"]: s["game_count"] for s in (await lan.get("/api/systems")).json()}
+    assert {s["id"]: s["games"] for s in lib["systems"]} == listed
+    grid = (await lan.get("/api/games", params={"limit": 500})).json()["total"]
+    assert grid == lib["totals"]["games"]
+    played = (await lan.get("/api/games", params={"played": "yes", "limit": 500})).json()["total"]
+    assert played == lib["totals"]["played"]
+    # And it moves with the library: a favorite.
+    metroid = next(g for g in (await lan.get("/api/games", params={"q": "metroid"})).json()["games"])["id"]
+    core.catalog.set_favorite(metroid, True)
+    again = (await lan.get("/api/stats")).json()["library"]
+    assert again["totals"]["favorites"] == lib["totals"]["favorites"] + 1
 
 
 async def test_stats_refuses_an_unknown_period(lan: httpx.AsyncClient) -> None:

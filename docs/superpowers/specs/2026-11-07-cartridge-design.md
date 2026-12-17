@@ -1034,6 +1034,30 @@ sync, at concurrency 2.
   - Stats count per tile (§6.2), so the versions and discs of a game are one entry. They are
     household-wide and read-only, on both apps. `GET /api/stats?period=7d|30d|all` and
     `GET /api/continue` carry them; devices appear by name and label only.
+  - **Library.** Stats ends with a **Library** section: how big the library is, where it is and
+    how much of it has been played. It is the whole library and does not depend on the period:
+    `/api/stats` carries it as a `library` block (`LibraryDTO`) that is the same for 7d, 30d and
+    all, built only from what is stored (no device call, nothing fetched). It is read-only on
+    both apps. Everything counts tiles (§6.2), by the grid's own definition: a group with an
+    offered member that some device has.
+    - `totals` (`LibraryTotalsDTO`): `systems` (with at least one game), `games` (tiles),
+      `versions` (every offered file of those tiles that some device has), `favorites` (a tile
+      with a favorite version, as the Favorites filter counts), `played` and `never_played`
+      (the played filter's definition, a stored session on any version, so `played +
+      never_played = games` and both agree with the grid's Played and Not played).
+    - `systems` (`LibrarySystemDTO`): per system with games, largest first: `id`, `name`,
+      `icon_url`, `games`, `versions`, `played`, `favorites`. A row opens that system's grid,
+      with the search, Favorites only and Played narrowing cleared so the grid shows what the
+      row counted.
+    - `devices` (`LibraryDeviceDTO`): one entry per configured device, in configuration order:
+      `name`, `label`, `games` (tiles it has), `only_here` (tiles no other device has) and
+      `last_good_sync_at` (null before a good sync). Name and label only, never a host.
+    - `covers` (`LibraryCoversDTO`): tiles by the cover they show, from the `art` table as it
+      stands: `uploaded` (any version has an upload), `found` (the primary's row is found),
+      `generated` (the primary's row is a recorded miss, so the tile is drawn) and
+      `not_looked_up` (no row yet). They add up to `games`.
+    - Disk sizes, genre and decade breakdowns (the filter facets show those), history of how
+      the library grew, and export are not part of it.
 - **TV.**
   - A "TV mode" toggle, also turned on by `?tv=1`, adds larger tiles, a visible focus ring,
     and spatial arrow-key navigation (`focus.js`).
