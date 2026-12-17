@@ -158,6 +158,10 @@ async def test_no_response_leaks_a_path_or_host(core: Core, sim: Simulation) -> 
         await family(sim).fake.play(metroid["mediaId"])
         await wait_for(lambda: core.registry.status("family-room").now_playing is not None)
 
+        # a custom system icon: its route, with a version, is in /api/systems below
+        (core.settings.data_dir / "icons").mkdir(exist_ok=True)
+        (core.settings.data_dir / "icons" / "SNES.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(16))
+
         # every read route, on both apps
         for label, client in (("lan", lan), ("remote", remote)):
             for path in ("/api/config", "/api/devices", "/api/systems", "/api/recent", "/healthz"):
@@ -268,6 +272,9 @@ async def test_no_response_leaks_a_path_or_host(core: Core, sim: Simulation) -> 
     for label in ("lan", "remote"):  # the stats walk ran over real sessions
         assert by_label[f"{label} /api/stats?period=all 200"]["totals"]["sessions"] > 4
         assert by_label[f"{label} /api/continue 200"]
+    for label in ("lan", "remote"):  # the icon field was walked: a custom one and a bundled one
+        urls = {s["id"]: s["icon_url"] for s in by_label[f"{label} /api/systems 200"]}
+        assert urls["SNES"].startswith("/icons/SNES?v=") and urls["NES"] == "/static/icons/nes.svg"
     assert any(d["now_playing"] for d in by_label["lan /api/devices 200"])  # something was running
     assert any(d["last_launched"] for d in by_label["lan /api/devices 200"])
     seen = [s for _, body in bodies for s in strings(body)]

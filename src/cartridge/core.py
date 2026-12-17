@@ -23,6 +23,7 @@ from cartridge.catalog import Catalog
 from cartridge.config import Devices, Settings
 from cartridge.db import Database, GameFilter
 from cartridge.events import EventHub
+from cartridge.icons import IconStore
 from cartridge.launch import LaunchService
 from cartridge.registry import DeviceRegistry, TargetFactory
 from cartridge.targets.base import TargetEvent
@@ -44,6 +45,7 @@ class Core:
     art: ArtCache
     hub: EventHub
     launcher: LaunchService
+    icons: IconStore
     http: httpx.AsyncClient | None = None
     background: Background | None = None
 
@@ -83,7 +85,9 @@ async def build_core(
             version=__version__,
             uploads_dir=settings.data_dir / "uploads",  # beside the cache, never in it (spec 8.4)
         )
-        core = Core(settings, db, registry, catalog, art, hub, LaunchService(catalog, registry, db, hub), http=client)
+        launcher = LaunchService(catalog, registry, db, hub)
+        icons = IconStore(settings.data_dir / "icons")  # optional; never created here
+        core = Core(settings, db, registry, catalog, art, hub, launcher, icons, http=client)
         await registry.start()
     except BaseException:
         db.close()

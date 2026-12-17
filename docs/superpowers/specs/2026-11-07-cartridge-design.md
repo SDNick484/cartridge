@@ -182,6 +182,7 @@ Each unit has one job and is testable alone.
 | `gamelist.py` | Read-only share reader: parses ES-style `gamelist.xml` under `ART_SHARE_DIR` and returns contained, size-capped, sniffed image bytes (§8.2) | defusedxml |
 | `launch.py` | The launch/return-to-menu flow and its validation order (§7) | catalog, registry |
 | `hook.py` | `HookSender`: the optional pre-launch webhook POST, its outcome, and keeping its URL out of logs (§7.3, §9.9) | httpx, `logsafe` |
+| `icons.py` | System icons: the id-to-file table for the bundled drawings, the generic fallback, and the optional custom-icon folder (§10) | stdlib |
 | `events.py` | `EventHub`: fan-out of device/now-playing/sync events to SSE clients | — |
 | `web/lan.py`, `web/remote.py`, `web/common.py` | Starlette apps, route tables, DTOs, guards (§9) | everything above |
 | `access.py` | Cloudflare Access JWT verification (ASGI middleware). Local copy pending the shared promotion | pyjwt[crypto] |
@@ -846,6 +847,30 @@ sync, at concurrency 2.
   - `GET /api/systems` adds `pinned: bool` to each system and lists the pinned ones first, in
     the configured order, then the rest in the usual order (by name). With nothing configured
     every system is pinned and the order is unchanged.
+  - **System icons.** `GET /api/systems` adds `icon_url: str` to each system, always set. A small
+    picture shows before the name on a system's ribbon chip and on its Others card, at a fixed
+    size (so the ribbon does not shift as pictures load); the name stays as text and the image is
+    decorative (`alt=""`). The three fixed chips and the Others chip keep text only. Icons are not
+    on game tiles or the sheet.
+    - *Bundled icons* are original single-colour SVG outlines drawn for this repository, in
+      `static/icons/` (its README says so): a machine's shape, never a logo, wordmark, photograph
+      or anything copied from another project or icon set. `icons.py` holds one table from system
+      id to file, for every id in `SYSTEM_COLORS` plus `Arcade` (several ids may share a drawing);
+      any other id gets `generic.svg`, so there is never a broken image or an empty gap. The
+      `icon_url` is `/static/icons/<file>`. They are drawn white; the pressed chip (a light fill)
+      darkens a bundled icon with a CSS filter, so it reads in both states.
+    - *Custom icons.* `<DATA_DIR>/icons/<system id>.png` or `.webp` replaces the bundled icon for
+      that system. It is matched by exact system id (an id is letters, digits, `_` and `-`, so no
+      id names a path), is at most 256 KB, and is checked by its file signature, not its
+      extension. SVG is never accepted. A file that fails a check is ignored, with one log line
+      that names the system and not the path. The folder is optional and Cartridge never creates
+      or writes it. When a custom icon exists, `icon_url` is `/icons/<system id>?v=<version>`
+      (the version comes from the file's modification time and size, so a replaced picture is not
+      served stale); `GET /icons/<system id>` serves only such files, with its real type,
+      `X-Content-Type-Options: nosniff`, an `ETag` and `Cache-Control: no-cache`, and is a 404
+      `unknown_icon` for any other id. A custom picture is shown as it is (not recoloured).
+    - Both apps serve the same icons, the route is read-only, and the CSP is unchanged: no inline
+      SVG from a response, no icon font, no CDN.
   - `GET /api/games` and `GET /api/games/random` take `pinned=1` (`1` or `0`, default `0`), which
     limits the result to pinned systems; with nothing configured it changes nothing. The set of
     ids is the install's, never the request's.
@@ -1014,6 +1039,15 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
     `show_unavailable`, counted by group), `/api/systems` order and `pinned` on both apps,
     unchanged answers with no ribbon, and the `cartridge check` line for an unknown id. A browser
     test pins two simulator systems and walks the ribbon, the home grid, search and Others.
+  - **System icons (§10):** every id in `SYSTEM_COLORS` and `Arcade` maps to an existing file, an
+    unknown id to the generic one; every bundled SVG parses, has only drawing elements, no script,
+    external reference or embedded raster, and is small; the icons match the package data of
+    `pyproject.toml` (and the Alpine smoke test runs that check against the installed copy);
+    `icon_url` for a known and an unknown system on both apps; a custom PNG or WebP is served with
+    its type and replaces the bundled URL; an oversized, mistyped or SVG one is ignored with one
+    log line that names the system and not the path; ids that could name another file are refused.
+    A browser test checks each ribbon chip's image loaded, the name is still text, and the pressed
+    state.
   - **Leak test (§9.1):** no paths or hosts in any API response.
   - **Remote app:** every write route returns 404. No JWT → 403, bad AUD → 403, expired →
     403, valid → 200. Startup refusal without settings.

@@ -233,6 +233,37 @@ main {
   font-weight: 600;
 }
 
+/* System icons (spec 10): a fixed box, so the ribbon doesn't shift as the pictures load. A bundled icon is a
+   white outline; on the pressed chip (a light fill) it is turned dark, so it reads in both states. */
+#chips .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sys-icon {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
+
+#chips .chip[aria-pressed="true"] .sys-icon.bundled {
+  filter: brightness(0);
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.system-card .sys-icon {
+  width: 32px;
+  height: 32px;
+}
+
 .only {
   display: inline-flex;
   align-items: center;
@@ -683,6 +714,11 @@ body.tv .grid {
 body.tv .system-cards {
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: 24px;
+}
+
+body.tv #chips .sys-icon {
+  width: 32px;
+  height: 32px;
 }
 
 body.tv .system-card:focus-visible {

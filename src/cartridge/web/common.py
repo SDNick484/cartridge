@@ -59,6 +59,7 @@ ART_TRANSIENT_CACHE = "no-cache"
 # An uploaded cover is cached for long only at the URL that names it (art_url's ``v``). At any other URL, the plain
 # /art/<id> above all, it is revalidated every time, so removing it never leaves it stuck in a browser's cache.
 ART_UPLOAD_ELSEWHERE_CACHE = "no-cache"
+ICON_CACHE = "no-cache"  # the URL carries a version, and the ETag spares the body when the picture is unchanged
 
 # -- errors and headers ---------------------------------------------------------------------------
 
@@ -201,7 +202,7 @@ def read_routes(core: Core, mode: Mode, *, ping_seconds: float = PING_SECONDS) -
         return JSONResponse(devices_dto(core))
 
     async def systems(request: Request) -> Response:
-        return JSONResponse([system_dto(s) for s in core.catalog.systems()])
+        return JSONResponse([system_dto(s, core.icons) for s in core.catalog.systems()])
 
     async def games(request: Request) -> Response:
         offset = _int(request, "offset", 0, 0, None)
@@ -256,6 +257,17 @@ def read_routes(core: Core, mode: Mode, *, ping_seconds: float = PING_SECONDS) -
         if _etag_matches(request.headers.get("if-none-match"), result.etag):
             return Response(status_code=304, headers=headers)
         return Response(result.body, media_type=result.content_type, headers=headers)
+
+    async def icon(request: Request) -> Response:
+        # Keyed by system id, never by file name; only a picture the user dropped in is served here (spec 10).
+        found = core.icons.read(request.path_params["id"])
+        if found is None:
+            raise ApiError(404, "unknown_icon", "That system has no custom icon.")
+        body, info = found
+        headers = {"ETag": f'"{info.version}"', "Cache-Control": ICON_CACHE}
+        if _etag_matches(request.headers.get("if-none-match"), headers["ETag"]):
+            return Response(status_code=304, headers=headers)
+        return Response(body, media_type=info.content_type, headers=headers)
 
     def sse_frame(event: str, data: object) -> bytes:
         return f"event: {event}\ndata: {json.dumps(data, separators=(',', ':'))}\n\n".encode()
@@ -319,6 +331,7 @@ def read_routes(core: Core, mode: Mode, *, ping_seconds: float = PING_SECONDS) -
         Route("/api/continue", continue_playing),
         Route("/api/events", events),
         Route("/art/{id}", art),
+        Route("/icons/{id}", icon),
     ]
     if mode == "lan":
         routes.append(Route("/healthz", healthz))

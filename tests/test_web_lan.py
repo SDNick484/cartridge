@@ -333,7 +333,7 @@ async def test_games_accepts_a_misconfigured_device(core: Core, sim: Simulation,
 
 async def test_systems_and_recent(lan: httpx.AsyncClient) -> None:
     systems = (await lan.get("/api/systems")).json()
-    assert systems and set(systems[0]) == {"id", "name", "manufacturer", "game_count", "pinned"}
+    assert systems and set(systems[0]) == {"id", "name", "manufacturer", "game_count", "pinned", "icon_url"}
     # The core fixture's Background has ingested each device's history, as `serve` does at startup.
     recent = (await lan.get("/api/recent")).json()
     assert [r["title"] for r in recent] == ["Contra", "Super Metroid", "Sonic the Hedgehog"]
@@ -984,7 +984,7 @@ async def test_ribbon_systems_come_first_in_the_configured_order(core: Core, lan
     core.catalog.ribbon = ("snes", "bogus", "genesis")
     systems = (await lan.get("/api/systems")).json()
     assert [(s["id"], s["pinned"]) for s in systems] == [("SNES", True), ("Genesis", True), ("NES", False)]
-    assert set(systems[0]) == {"id", "name", "manufacturer", "game_count", "pinned"}
+    assert set(systems[0]) == {"id", "name", "manufacturer", "game_count", "pinned", "icon_url"}
 
 
 async def test_games_pinned_limits_the_list_and_search_still_finds_the_rest(core: Core, lan: httpx.AsyncClient) -> None:
