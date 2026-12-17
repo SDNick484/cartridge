@@ -167,3 +167,13 @@ async def test_a_database_from_before_grouping_is_grouped_on_start(registry: Dev
     Catalog(db, registry, EventHub())
     rows, total = db.query_games(GameFilter(), offset=0, limit=10)
     assert total == 1 and rows[0].id == METROID_USA and rows[0].is_primary
+
+
+async def test_pinned_counts_by_group(cat: Catalog, sim: Simulation) -> None:
+    cat.ribbon = ("arcade",)
+    pinned = cat.games(GameFilter(pinned=True), device=None, offset=0, limit=100)
+    assert [i.title for i in pinned.items] == ["Raiden II"] and pinned.total == 1  # its copies are one tile
+    assert {s.id: s.pinned for s in cat.systems()}["Arcade"] is True
+    cat.ribbon = ("psx", "genesis")
+    both = cat.games(GameFilter(pinned=True, present_on="versions-shelf"), device="versions-shelf", offset=0, limit=100)
+    assert sorted(i.title for i in both.items) == ["Aero the Acro-Bat", "Chrono Cross"] and both.total == 2

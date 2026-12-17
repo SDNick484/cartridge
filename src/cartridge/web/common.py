@@ -164,6 +164,7 @@ def _game_filter(request: Request) -> tuple[GameFilter, str | None]:
         present_on=device if only_device else None,
         favorites=_flag(request, "favorites", False),
         include_unavailable=_flag(request, "show_unavailable", False),
+        pinned=_flag(request, "pinned", False),
     ), device
 
 

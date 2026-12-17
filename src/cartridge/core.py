@@ -72,7 +72,7 @@ async def build_core(
     try:
         hub = EventHub()
         registry = DeviceRegistry(devices, factory)
-        catalog = Catalog(db, registry, hub)
+        catalog = Catalog(db, registry, hub, ribbon=settings.ribbon_systems)
         art = ArtCache(
             db,
             registry,

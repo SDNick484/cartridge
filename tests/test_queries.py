@@ -110,3 +110,41 @@ async def test_sync_state(cat: Catalog, registry: DeviceRegistry) -> None:
     assert state.finished_at and state.last_good_at == state.finished_at and state.error is None
     assert state.seen == 6
     assert Catalog(Database.memory(), registry, EventHub()).sync_state("office") is None
+
+
+# -- the ribbon (spec 7.1) --------------------------------------------------------------------------------------
+
+
+async def test_systems_list_the_pinned_first_in_the_ribbon_order(cat: Catalog) -> None:
+    plain = cat.systems()
+    assert [s.id for s in plain] == ["Genesis", "NES", "SNES"] and all(s.pinned for s in plain)  # nothing configured
+    cat.ribbon = ("snes", "psx", "genesis")  # an id no device reports is simply left off
+    listed = cat.systems()
+    assert [(s.id, s.pinned) for s in listed] == [("SNES", True), ("Genesis", True), ("NES", False)]
+    assert listed[0].game_count == 3 and listed[0].name == "Super Nintendo"
+
+
+async def test_catalog_lower_cases_the_ribbon_it_is_given(
+    sim: Simulation, db: Database, registry: DeviceRegistry
+) -> None:
+    c = Catalog(db, registry, EventHub(), ribbon=["SNES", "Genesis"])
+    assert c.ribbon == ("snes", "genesis")
+
+
+async def test_pinned_lists_only_ribbon_systems_and_leaves_the_rest_findable(cat: Catalog) -> None:
+    everything = titles(query(cat))
+    pinned = GameFilter(pinned=True)
+    assert titles(cat.games(pinned, device=None, offset=0, limit=100)) == everything  # nothing configured
+    cat.ribbon = ("snes", "genesis")
+    page = cat.games(pinned, device=None, offset=0, limit=100)
+    assert page.total == len(page.items) < len(everything)
+    assert {i.system_id for i in page.items} == {"SNES", "Genesis"}
+    assert "Family Only Quest" not in titles(page) and "Family Only Quest" in titles(query(cat, q="family only"))
+    # pinned follows the device narrowing and show_unavailable like the other filters
+    office = GameFilter(pinned=True, present_on="office")
+    assert {i.system_id for i in cat.games(office, device="office", offset=0, limit=100).items} <= {"SNES", "Genesis"}
+    assert cat.games(GameFilter(pinned=True, system="NES"), device=None, offset=0, limit=100).items == []
+    assert cat.pick(GameFilter(pinned=True, system="NES"), device=None) is None
+    for _ in range(40):
+        picked = cat.pick(pinned, device=None)
+        assert picked is not None and picked.system_id in {"SNES", "Genesis"}

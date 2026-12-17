@@ -14,7 +14,9 @@ const ui = {};
 let remote = false;
 let synced = true;
 let onOpen = () => {};
-let view = "all"; // all | favorites | recent | system:<id>
+let view = "all"; // all | favorites | recent | others | system:<id>
+let fromOthers = false; // a system:<id> view that was opened from the Others page (its chip stays Others)
+let systems = []; // /api/systems: the pinned ones first, in ribbon order
 let query = "";
 let onlyDevice = true;
 let count = 0;
@@ -34,10 +36,12 @@ export function initGrid(elements, { isRemote, hasSynced, open }) {
     reload();
   });
   ui.surprise.addEventListener("click", surprise);
+  ui.back.addEventListener("click", backToOthers);
   ui.search.addEventListener("input", () => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       query = ui.search.value.trim();
+      if (query && view === "others") setView("all"); // a search covers the whole library, not the list of systems
       reload();
     }, SEARCH_DELAY_MS);
   });
@@ -62,40 +66,95 @@ export function setSynced(value) {
 }
 
 export async function loadChips() {
-  let systems = [];
   try {
     systems = await getJSON("/api/systems");
   } catch {
-    // The grid still works without system chips.
+    systems = []; // The grid still works without system chips.
   }
+  const others = systems.some((s) => !s.pinned);
   const chips = [
     ["all", "A–Z"],
     ["favorites", "Favorites"],
     ["recent", "Recently played"],
-    ...systems.map((s) => [`system:${s.id}`, s.name]),
+    ...systems.filter((s) => s.pinned).map((s) => [`system:${s.id}`, s.name]),
+    ...(others ? [["others", "Others"]] : []),
   ];
-  ui.chips.replaceChildren(
-    ...chips.map(([key, label]) =>
-      el("button", {
-        type: "button",
-        class: "chip",
-        text: label,
-        dataset: { key },
-        "aria-pressed": String(key === view),
-        on: { click: () => chooseView(key) },
-      }),
-    ),
+  ui.chips.replaceChildren(...chips.map(([key, label]) => makeChip(key, label)));
+}
+
+/** One ribbon chip: the view it chooses is its `key`. */
+function makeChip(key, label) {
+  return el("button", {
+    type: "button",
+    class: "chip",
+    text: label,
+    dataset: { key },
+    "aria-pressed": String(key === activeKey()),
+    on: { click: () => chooseView(key) },
+  });
+}
+
+/** One card on the Others page: a system that is not on the ribbon. */
+function makeCard(system) {
+  return el(
+    "button",
+    { type: "button", class: "system-card", dataset: { system: system.id }, on: { click: () => openFromOthers(system) } },
+    el("span", { class: "card-name", text: system.name }),
+    system.manufacturer ? el("span", { class: "card-sub", text: system.manufacturer }) : null,
+    el("span", { class: "card-sub", text: `${system.game_count} ${system.game_count === 1 ? "game" : "games"}` }),
+    el("span", { class: "card-sub", text: `id ${system.id}` }), // what RIBBON_SYSTEMS takes
   );
 }
 
+/** The chip that shows as pressed: a system opened from the Others page keeps Others lit. */
+const activeKey = () => (fromOthers && view.startsWith("system:") ? "others" : view);
+
+function setView(key, viaOthers = false) {
+  view = key;
+  fromOthers = viaOthers;
+  const active = activeKey();
+  for (const chip of ui.chips.children) chip.setAttribute("aria-pressed", String(chip.dataset.key === active));
+}
+
 function chooseView(key) {
-  if (key === view) {
+  if (key === activeKey()) {
     if (key === "all") return;
     key = "all"; // a pressed chip releases when pressed again
   }
-  view = key;
-  for (const chip of ui.chips.children) chip.setAttribute("aria-pressed", String(chip.dataset.key === key));
+  setView(key);
   reload();
+}
+
+function openFromOthers(system) {
+  setView(`system:${system.id}`, true);
+  reload();
+  ui.back.focus();
+}
+
+function backToOthers() {
+  const id = view.slice("system:".length);
+  setView("others");
+  reload();
+  [...ui.others.querySelectorAll(".system-card")].find((card) => card.dataset.system === id)?.focus();
+}
+
+/** The Others page, or the heading with Back over a system opened from it; neither on any other view. */
+function renderOthersChrome() {
+  const page = view === "others";
+  const system = fromOthers ? systems.find((s) => `system:${s.id}` === view) : null;
+  ui.others.hidden = !page;
+  ui.head.hidden = !system;
+  ui.grid.hidden = page;
+  if (page) {
+    const cards = systems.filter((s) => !s.pinned).map(makeCard);
+    ui.others.replaceChildren(
+      el("h2", { text: "Other systems" }),
+      cards.length
+        ? el("div", { class: "system-cards" }, ...cards)
+        : el("p", { class: "muted", text: "Every system is on the ribbon." }),
+    );
+  }
+  if (system) ui.title.textContent = system.name;
 }
 
 function renderToggle() {
@@ -118,14 +177,19 @@ export function reload() {
   clear(ui.empty);
   ui.empty.hidden = true;
   emit("grid-reloaded", { plain: view === "all" && !query }); // the home view: the Continue playing row shows
+  renderOthersChrome();
   loadMore();
 }
 
-/** The filter the list and the random pick share: the view's system or favorites, the search, the device. */
+/**
+ * The filter the list and the random pick share: the view's system or favorites, the search, the device.
+ * The home grid (all games, no search) lists only the ribbon's systems; every other view covers the library.
+ */
 function filterParams() {
   const params = new URLSearchParams();
   if (view.startsWith("system:")) params.set("system", view.slice("system:".length));
   if (view === "favorites") params.set("favorites", "1");
+  if (view === "all" && !query) params.set("pinned", "1");
   if (query) params.set("q", query);
   const device = getSelected();
   if (device) {
@@ -216,6 +280,7 @@ async function recentGames() {
  * scroll position and puts focus back on the same tile, or the one now at its position.
  */
 export async function refresh() {
+  if (view === "others") return; // a list of systems: nothing on it changes with the games
   generation += 1;
   const mine = generation;
   loading = false;
@@ -252,7 +317,7 @@ export async function refresh() {
 }
 
 async function loadMore() {
-  if (loading || (total !== null && count >= total)) return;
+  if (view === "others" || loading || (total !== null && count >= total)) return;
   loading = true;
   const mine = generation;
   let games;

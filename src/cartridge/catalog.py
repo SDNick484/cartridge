@@ -21,7 +21,7 @@ import asyncio
 import logging
 import random
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
@@ -165,6 +165,7 @@ class SystemItem:
     name: str
     manufacturer: str | None
     game_count: int
+    pinned: bool = True  # on the ribbon (every system is when none is configured)
 
 
 @dataclass(frozen=True)
@@ -220,8 +221,10 @@ class Catalog:
         *,
         now: Callable[[], datetime] = utcnow,
         clock: Callable[[], float] = time.monotonic,
+        ribbon: Sequence[str] = (),
     ) -> None:
         self.db = db
+        self.ribbon = tuple(r.lower() for r in ribbon)  # system ids in ribbon order; empty = every system is pinned
         self.registry = registry
         self.hub = hub
         self._now = now
@@ -500,13 +503,13 @@ class Catalog:
     def games(self, f: GameFilter, *, device: str | None, offset: int, limit: int) -> GamePage:
         """The list's tiles; ``device`` only has to be configured, the filter says what it narrows."""
         self._check_device(device)
-        rows, total = self.db.query_games(f, offset=offset, limit=limit)
+        rows, total = self.db.query_games(replace(f, ribbon=self.ribbon), offset=offset, limit=limit)
         return GamePage(self._game_items(rows), total)
 
     def pick(self, f: GameFilter, *, device: str | None, rng: random.Random | None = None) -> GameItem | None:
         """One tile chosen uniformly from what ``games`` would list, or None when nothing matches."""
         self._check_device(device)
-        row = self.db.pick_game(replace(f, launchable=True), rng or random.Random())
+        row = self.db.pick_game(replace(f, launchable=True, ribbon=self.ribbon), rng or random.Random())
         return None if row is None else self._game_items([row])[0]
 
     def game(self, game_id: str) -> GameItem | None:
@@ -517,7 +520,13 @@ class Catalog:
         return self._game_items([self.db.primary_of(row.group_key) or row])[0]
 
     def systems(self) -> list[SystemItem]:
-        return [SystemItem(s.id, s.name, s.manufacturer, s.game_count) for s in self.db.systems_with_games()]
+        """Every system with games: the ribbon's first, in its order, then the rest as the database lists them."""
+        rows = self.db.systems_with_games()
+        if not self.ribbon:
+            return [SystemItem(s.id, s.name, s.manufacturer, s.game_count) for s in rows]
+        place = {sid: i for i, sid in enumerate(self.ribbon)}
+        items = [SystemItem(s.id, s.name, s.manufacturer, s.game_count, s.id.lower() in place) for s in rows]
+        return sorted(items, key=lambda s: place.get(s.id.lower(), len(place)))  # stable: the rest keep their order
 
     def set_favorite(self, game_id: str, on: bool) -> bool:
         if self.db.game(game_id) is None:

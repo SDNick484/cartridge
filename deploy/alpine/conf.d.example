@@ -27,3 +27,8 @@ REMOTE_ENABLED=0
 #ART_ONLINE=1
 #SYNC_INTERVAL_HOURS=6
 #LOG_LEVEL=INFO
+
+# --- Ribbon -------------------------------------------------------------------------------
+# The systems on the ribbon, in order, as ids (see "cartridge check" or the Others page). The
+# home grid lists only their games; the rest sit under an "Others" chip. Unset = every system.
+#RIBBON_SYSTEMS=SNES,Genesis,PSX,Arcade

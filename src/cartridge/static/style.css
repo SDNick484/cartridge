@@ -248,6 +248,55 @@ main {
   accent-color: var(--accent);
 }
 
+.others h2, .view-head h2 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+
+.others {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.system-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.system-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.card-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.card-sub {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.view-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(var(--tile-min), 1fr));
@@ -590,6 +639,15 @@ body.tv {
 
 body.tv .grid {
   gap: 32px 24px;
+}
+
+body.tv .system-cards {
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 24px;
+}
+
+body.tv .system-card:focus-visible {
+  border-color: var(--accent-2);
 }
 
 body.tv .tile-title {

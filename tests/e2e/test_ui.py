@@ -523,3 +523,85 @@ def test_stats_and_continue_playing_by_keyboard_in_tv_mode(server: str, open_pag
     expect(page.locator("#game-sheet")).not_to_be_visible()
     expect(page.locator("#stats-sheet")).to_be_visible()  # back on the list, not out of it
     no_console_problems(page)
+
+
+def test_ribbon_pins_systems_and_others_lists_the_rest(ribbon_server: str, open_page: OpenPage) -> None:
+    page = open_page(ribbon_server + "/?tv=1", 1920, 1080)
+    expect(tiles(page).first).to_be_visible()
+    keys = [c.get_attribute("data-key") for c in page.locator("#chips .chip").all()]  # the ribbon only
+    assert keys == ["all", "favorites", "recent", "system:Genesis", "system:SNES", "others"]  # ribbon order, not A-Z
+    expect(chip(page, "others")).to_have_text("Others")
+    page.wait_for_load_state("networkidle")
+
+    def systems_shown() -> set[str]:
+        return {t.locator(".tile-sub").first.inner_text() for t in tiles(page).all()}
+
+    # The home grid has no game from the third system; Surprise me there is limited the same way.
+    assert systems_shown() == {"Genesis", "Super Nintendo"}
+    for _ in range(4):
+        with page.expect_response(lambda r: "/api/games/random" in r.url and "pinned=1" in r.url and r.status == 200):
+            page.locator("#surprise").click()
+        expect(page.locator("#game-sheet")).to_be_visible()
+        assert page.locator("#sheet-system").inner_text() in {"Genesis", "Super Nintendo"}
+        page.keyboard.press("Escape")
+        expect(page.locator("#game-sheet")).to_be_hidden()
+
+    # Search covers the whole library.
+    page.locator("#search").fill("family only")
+    expect(tiles(page)).to_have_count(1)
+    expect(tiles(page).first).to_contain_text("Family Only Quest")
+    page.locator("#search").fill("")
+    expect(tiles(page)).not_to_have_count(1)  # the search is debounced; wait for the home grid to come back
+    assert systems_shown() == {"Genesis", "Super Nintendo"}
+
+    # Others lists the third system as a card with its id, and a card opens its grid.
+    chip(page, "others").click()
+    expect(chip(page, "others")).to_have_attribute("aria-pressed", "true")
+    cards = page.locator(".system-card")
+    expect(cards).to_have_count(1)
+    expect(cards.first).to_contain_text("NES")
+    expect(cards.first).to_contain_text("id NES")
+    expect(cards.first).to_contain_text("games")
+    expect(page.locator("#grid")).to_be_hidden()
+    cards.first.click()
+    expect(page.locator("#view-title")).to_have_text("NES")
+    expect(chip(page, "others")).to_have_attribute("aria-pressed", "true")
+    expect(tiles(page).first).to_be_visible()
+    assert systems_shown() == {"NES"}
+    expect(page.locator("#view-back")).to_be_focused()
+
+    # Back returns to the list; a system opened from Others releases on a second press of Others.
+    page.locator("#view-back").click()
+    expect(cards).to_have_count(1)
+    expect(cards.first).to_be_focused()
+    cards.first.click()
+    expect(tiles(page).first).to_be_visible()
+    chip(page, "others").click()
+    expect(chip(page, "all")).to_have_attribute("aria-pressed", "true")
+    expect(chip(page, "others")).to_have_attribute("aria-pressed", "false")
+    expect(page.locator("#view-head")).to_be_hidden()
+    expect(tiles(page).first).to_be_visible()
+    assert systems_shown() == {"Genesis", "Super Nintendo"}
+
+    # A D-pad reaches the chip, the card and Back with arrows and Enter alone.
+    chip(page, "others").focus()
+    page.keyboard.press("Enter")
+    expect(cards).to_have_count(1)
+    page.keyboard.press("ArrowDown")
+    expect(cards.first).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.locator("#view-title")).to_have_text("NES")
+    expect(page.locator("#view-back")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(cards.first).to_be_focused()
+
+    # Favorites cover the library: star the third system's game and it shows there.
+    cards.first.click()
+    open_game(page, "Family Only Quest")
+    page.locator("#star").click()
+    expect(page.locator("#star")).to_have_attribute("aria-pressed", "true")
+    page.keyboard.press("Escape")
+    chip(page, "favorites").click()
+    expect(tiles(page)).to_have_count(1)
+    expect(tiles(page).first).to_contain_text("Family Only Quest")
+    no_console_problems(page)

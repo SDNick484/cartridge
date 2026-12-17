@@ -187,3 +187,15 @@ async def test_stats_and_continue_are_read_only_routes(remote: httpx.AsyncClient
     assert [g["title"] for g in (await remote.get("/api/continue", headers=jwt_header())).json()][0] == "Contra"
     bad = await remote.get("/api/stats", params={"period": "1y"}, headers=jwt_header())
     assert bad.status_code == 400
+
+
+async def test_remote_has_the_same_ribbon(core: Core, lan: httpx.AsyncClient, remote: httpx.AsyncClient) -> None:
+    core.catalog.ribbon = ("genesis", "snes")
+    systems = (await remote.get("/api/systems", headers=jwt_header())).json()
+    assert [(s["id"], s["pinned"]) for s in systems] == [("Genesis", True), ("SNES", True), ("NES", False)]
+    assert systems == (await lan.get("/api/systems")).json()
+    pinned = (await remote.get("/api/games", params={"pinned": "1", "limit": 500}, headers=jwt_header())).json()
+    assert pinned == (await lan.get("/api/games", params={"pinned": "1", "limit": 500})).json()
+    assert {g["system_id"] for g in pinned["games"]} == {"Genesis", "SNES"}
+    random = await remote.get("/api/games/random", params={"pinned": "1"}, headers=jwt_header())
+    assert random.status_code == 200 and random.json()["system_id"] in {"Genesis", "SNES"}

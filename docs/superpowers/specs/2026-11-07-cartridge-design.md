@@ -525,7 +525,7 @@ calls `stop`. The UI always confirms first.
 `GET /api/games/random` picks one game for the person to look at; it never launches.
 
 - It takes the list's parameters (`system`, `q`, `favorites`, `device`, `only_device`,
-  `show_unavailable`), parsed by the code `GET /api/games` uses, so a filter added to the
+  `show_unavailable`, `pinned`), parsed by the code `GET /api/games` uses, so a filter added to the
   list narrows the pick too. It returns one game in the list's shape (§10, with `variants`),
   or 404 `no_match` ("Nothing matches to pick from. Try another search or filter.") when
   nothing passes. An unconfigured `device` is 404 `unknown_device`, as in the list.
@@ -761,10 +761,40 @@ sync, at concurrency 2.
     few distinct games played on any device, most recent first, one per tile, only games that
     are in the catalog and on some device. It hides when a filter or a search is on, and a
     tile opens its sheet on the version played last.
-  - Filter chips: systems (only those with present games), Favorites, Recently played, A–Z.
+  - Filter chips: A–Z, Favorites, Recently played, then the ribbon's systems (only those with
+    present games), then **Others** when a system is not on the ribbon (the ribbon, below).
     Pressing the active chip again releases it and returns to the all-games view.
   - "Only games for {device}" is on by default. Unavailable games are dimmed with a reason
     ("not on this device", "core not installed").
+- **Ribbon and Others.**
+  - `RIBBON_SYSTEMS` (§14) is a comma-separated list of system ids in the order they should
+    appear on the ribbon, for example `SNES,Genesis,PSX,Arcade`. One setting per install, for
+    both apps. Unset or empty means every system is on the ribbon, as before, and there is no
+    Others chip. Ids match without regard to case or surrounding spaces, and duplicates are
+    dropped. An id no device reports is not a start-up error (a device may not have synced yet):
+    it is left off, and `cartridge check` prints one line naming it and the ids that exist (it also
+    lists the ids the devices report). Each card on the Others page shows its id. An
+    empty item or an id with a space or control character is a start-up problem, reported as a
+    sentence like the other settings.
+  - `GET /api/systems` adds `pinned: bool` to each system and lists the pinned ones first, in
+    the configured order, then the rest in the usual order (by name). With nothing configured
+    every system is pinned and the order is unchanged.
+  - `GET /api/games` and `GET /api/games/random` take `pinned=1` (`1` or `0`, default `0`), which
+    limits the result to pinned systems; with nothing configured it changes nothing. The set of
+    ids is the install's, never the request's.
+  - The home grid (the A–Z chip with no search text) sends `pinned=1`, and so does Surprise me
+    there. **Search, Favorites and Recently played do not:** they cover the whole library, so a
+    game on a system that is off the ribbon is still found by name, still shows when starred
+    and still shows after it was played.
+  - **Others** opens a page in the same document (no new route) of cards, one per system that
+    is not pinned, each with its name, manufacturer, game count and id, in the order
+    `/api/systems` returns them. A card opens that system's grid exactly as a system chip
+    does, with Others as the pressed chip, the system's name as the heading and a Back button
+    to the list. Pressing Others again releases to the all-games view, as for any chip. Typing
+    a search from the Others page returns to the whole-library search. Surprise me on the list
+    picks from the whole library. The view is not kept over a reload, like the other views.
+  - No write route, no stored state; the cards are plain buttons, so the TV navigation
+    reaches them.
 - **Game sheet.**
   - Art, title, system, which devices have it, and a star.
   - A game with one offered version looks as above. With several, a **Version** picker (one
@@ -890,6 +920,11 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
     eligible tile can come up (a seeded random source), an empty result is a 404 `no_match` on
     both apps, and the route is walked by the leak test. A browser test filters to one system and
     presses the button.
+  - **Ribbon (§10):** `RIBBON_SYSTEMS` parsing (unset, empty, order, case and spaces, duplicates, a
+    malformed value), `pinned` on the list, its total and the pick (with `device` and
+    `show_unavailable`, counted by group), `/api/systems` order and `pinned` on both apps,
+    unchanged answers with no ribbon, and the `cartridge check` line for an unknown id. A browser
+    test pins two simulator systems and walks the ribbon, the home grid, search and Others.
   - **Leak test (§9.1):** no paths or hosts in any API response.
   - **Remote app:** every write route returns 404. No JWT → 403, bad AUD → 403, expired →
     403, valid → 200. Startup refusal without settings.
@@ -993,6 +1028,7 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
   | `ART_ONLINE` | `1` |
   | `ART_SHARE_DIR` | — (share reader off) |
   | `SYNC_INTERVAL_HOURS` | `6` |
+  | `RIBBON_SYSTEMS` | — (every system) |
   | `LOG_LEVEL` | — |
 - **Project tooling:**
   - Python ≥ 3.11, `pyproject.toml` (setuptools), package `cartridge` with console script

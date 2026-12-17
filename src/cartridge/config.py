@@ -83,6 +83,7 @@ class Settings:
     art_online: bool
     sync_interval_hours: float
     log_level: str
+    ribbon_systems: tuple[str, ...] = ()  # lower-case system ids in ribbon order; empty = every system
 
 
 def parse_bind(text: str, default_port: int) -> tuple[str, int]:
@@ -124,6 +125,30 @@ def _valid_host(host: str) -> bool:
 
 def _csv(text: str) -> list[str]:
     return [p.strip() for p in text.split(",") if p.strip()]
+
+
+RIBBON_ID_MAX = 64
+
+
+def parse_ribbon(text: str) -> tuple[str, ...]:
+    """The ribbon's system ids from RIBBON_SYSTEMS: lower-cased, spaces trimmed, duplicates dropped, order kept."""
+    if not text.strip():
+        return ()
+    ids: list[str] = []
+    for item in (part.strip() for part in text.split(",")):
+        if not item:
+            raise ConfigError(
+                "RIBBON_SYSTEMS has an empty item (a doubled or trailing comma?); "
+                "list system ids separated by commas, such as SNES,Genesis,PSX."
+            )
+        if len(item) > RIBBON_ID_MAX or not item.isprintable() or any(c.isspace() for c in item):
+            raise ConfigError(
+                "RIBBON_SYSTEMS has an item that isn't a system id (no spaces or control characters, "
+                f"up to {RIBBON_ID_MAX} characters); list ids separated by commas, such as SNES,Genesis,PSX."
+            )
+        if item.lower() not in ids:
+            ids.append(item.lower())
+    return tuple(ids)
 
 
 def load_settings(env: Mapping[str, str]) -> Settings:
@@ -172,6 +197,12 @@ def load_settings(env: Mapping[str, str]) -> Settings:
             "set them to your Cloudflare Access values, or set REMOTE_ENABLED=0 to run LAN-only."
         )
 
+    ribbon: tuple[str, ...] = ()
+    try:
+        ribbon = parse_ribbon(env.get("RIBBON_SYSTEMS", ""))
+    except ConfigError as e:
+        problems.append(str(e))
+
     hosts_raw = env.get("LAN_HOSTS", "").strip()
     lan_hosts = frozenset(h.lower() for h in _csv(hosts_raw)) if hosts_raw else None
 
@@ -190,6 +221,7 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         art_online=art_online,
         sync_interval_hours=interval,
         log_level=log_level,
+        ribbon_systems=ribbon,
     )
 
 

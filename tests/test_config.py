@@ -168,6 +168,7 @@ def test_settings_defaults() -> None:
     assert s.remote_enabled is False
     assert s.lan_hosts is None
     assert s.log_level == "INFO"
+    assert s.ribbon_systems == ()
 
 
 def test_remote_enabled_without_access_refuses() -> None:
@@ -306,3 +307,36 @@ def test_bad_yaml_error_does_not_quote_the_line(tmp_path: Path) -> None:
     message = str(caught.value)
     assert "isn't valid YAML at line" in message
     assert "abc123-secret" not in message
+
+
+# -- RIBBON_SYSTEMS -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("raw", [None, "", "   ", " \t "])
+def test_ribbon_unset_or_empty_means_every_system(raw: str | None) -> None:
+    env = {"REMOTE_ENABLED": "0", **({} if raw is None else {"RIBBON_SYSTEMS": raw})}
+    assert load_settings(env).ribbon_systems == ()
+
+
+def test_ribbon_keeps_order_ignores_case_and_spaces_and_drops_duplicates() -> None:
+    env = {"REMOTE_ENABLED": "0", "RIBBON_SYSTEMS": " SNES, genesis ,PSX,snes,Arcade,GENESIS "}
+    assert load_settings(env).ribbon_systems == ("snes", "genesis", "psx", "arcade")
+
+
+@pytest.mark.parametrize("raw", ["SNES,,PSX", "SNES,", ",SNES", "SNES, ,PSX", ","])
+def test_ribbon_empty_item_is_a_sentence(raw: str) -> None:
+    with pytest.raises(ConfigError, match=r"RIBBON_SYSTEMS has an empty item.*SNES,Genesis,PSX"):
+        load_settings({"REMOTE_ENABLED": "0", "RIBBON_SYSTEMS": raw})
+
+
+@pytest.mark.parametrize("raw", ["SNES,Mega Drive", "SNES,PS\x00X", "SNES,a\x1b[0m", "SNES," + "x" * 65])
+def test_ribbon_implausible_id_is_a_sentence(raw: str) -> None:
+    with pytest.raises(ConfigError, match="RIBBON_SYSTEMS has an item that isn't a system id") as exc:
+        load_settings({"REMOTE_ENABLED": "0", "RIBBON_SYSTEMS": raw})
+    assert "\x00" not in str(exc.value) and "\x1b" not in str(exc.value)  # the value is never quoted back
+
+
+def test_ribbon_problem_is_reported_with_the_other_settings() -> None:
+    with pytest.raises(ConfigError) as exc:
+        load_settings({"REMOTE_ENABLED": "maybe", "RIBBON_SYSTEMS": "SNES,,PSX"})
+    assert "REMOTE_ENABLED" in str(exc.value) and "RIBBON_SYSTEMS" in str(exc.value)
