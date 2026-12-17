@@ -18,6 +18,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, ExceptionHandler, Message, Receive, Scope, Send
 
 from cartridge.core import Core
+from cartridge.db import GameFilter
 from cartridge.errors import ApiError
 from cartridge.events import Event, TooManyClients
 from cartridge.ids import is_game_id
@@ -145,6 +146,24 @@ def _int(request: Request, name: str, default: int, low: int, high: int | None) 
     return value
 
 
+def _game_filter(request: Request) -> tuple[GameFilter, str | None]:
+    """The filter the game list and the random pick share, and the device they name (if any).
+
+    A filter added to the list is parsed here, so the pick takes it too. The device only has to be configured
+    for the list to narrow to it (``only_device``, on by default when a device is named).
+    """
+    params = request.query_params
+    device = params.get("device") or None
+    only_device = _flag(request, "only_device", device is not None)
+    return GameFilter(
+        system=params.get("system") or None,
+        q=params.get("q") or None,
+        present_on=device if only_device else None,
+        favorites=_flag(request, "favorites", False),
+        include_unavailable=_flag(request, "show_unavailable", False),
+    ), device
+
+
 def _etag_matches(header: str | None, etag: str) -> bool:
     if header is None:
         return False
@@ -177,23 +196,25 @@ def read_routes(core: Core, mode: Mode, *, ping_seconds: float = PING_SECONDS) -
         return JSONResponse([system_dto(s) for s in core.catalog.systems()])
 
     async def games(request: Request) -> Response:
-        params = request.query_params
-        device = params.get("device") or None
         offset = _int(request, "offset", 0, 0, None)
+        f, device = _game_filter(request)
         try:
             page = core.catalog.games(
-                system=params.get("system") or None,
-                q=params.get("q") or None,
-                device=device,
-                only_device=_flag(request, "only_device", device is not None),
-                favorites=_flag(request, "favorites", False),
-                show_unavailable=_flag(request, "show_unavailable", False),
-                offset=offset,
-                limit=_int(request, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT),
+                f, device=device, offset=offset, limit=_int(request, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT)
             )
         except KeyError:  # catalog raises it only for an unconfigured device
             raise ApiError(404, "unknown_device", "That device isn't configured.") from None
         return JSONResponse(GamePageDTO(games=[game_dto(i) for i in page.items], total=page.total, offset=offset))
+
+    async def random_game(request: Request) -> Response:
+        f, device = _game_filter(request)
+        try:
+            item = core.catalog.pick(f, device=device)
+        except KeyError:
+            raise ApiError(404, "unknown_device", "That device isn't configured.") from None
+        if item is None:
+            raise ApiError(404, "no_match", "Nothing matches to pick from. Try another search or filter.")
+        return JSONResponse(game_dto(item))
 
     async def game(request: Request) -> Response:
         game_id = request.path_params["id"]
@@ -271,6 +292,7 @@ def read_routes(core: Core, mode: Mode, *, ping_seconds: float = PING_SECONDS) -
         Route("/api/devices", devices),
         Route("/api/systems", systems),
         Route("/api/games", games),
+        Route("/api/games/random", random_game),
         Route("/api/games/{id}", game),
         Route("/api/recent", recent),
         Route("/api/events", events),

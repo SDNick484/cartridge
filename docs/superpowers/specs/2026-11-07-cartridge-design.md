@@ -503,6 +503,25 @@ Unsaved progress will be lost." On confirm, the client resends with `replace: tr
 **Return to menu** (`POST /api/devices/{name}/menu`) follows checks 1, 2, 6, 7 and 9, then
 calls `stop`. The UI always confirms first.
 
+### 7.4 Surprise me
+
+`GET /api/games/random` picks one game for the person to look at; it never launches.
+
+- It takes the list's parameters (`system`, `q`, `favorites`, `device`, `only_device`,
+  `show_unavailable`), parsed by the code `GET /api/games` uses, so a filter added to the
+  list narrows the pick too. It returns one game in the list's shape (§10, with `variants`),
+  or 404 `no_match` ("Nothing matches to pick from. Try another search or filter.") when
+  nothing passes. An unconfigured `device` is 404 `unknown_device`, as in the list.
+- The pick is uniform over the tiles the filter matches (one per group, §6.2), so a game
+  with forty versions is no likelier than one with one. It is not weighted by play history
+  or favorites. SQL counts the tiles and reads the one at a random index, so the catalog is
+  never loaded.
+- With a device named (and `only_device` not turned off), a tile is eligible only when an
+  offered version is on that device **and** the device has the core for its system, so the
+  pick can be played there. This is stricter than the list, which shows the other tiles dimmed.
+- Read-only: both apps serve it, there are no device calls and no new write route, and the
+  response carries nothing the list does not.
+
 ---
 
 ## 8. Artwork
@@ -722,6 +741,13 @@ sync, at concurrency 2.
     the game isn't on it, or no device is selected.
   - In the remote app the sheet has no Play button. It shows "Browse only: launch from
     home".
+- **Surprise me.**
+  - A header button picks a random game from the view on screen (system chip, search,
+    Favorites, and the "only games for {device}" choice; §7.4) and opens its sheet. It never
+    launches. In Recently played, which has no filter route, it picks from the tiles shown.
+  - A sheet opened this way has a **Surprise me** button of its own that picks another, because
+    a modal sheet covers the header. With no match, the grid's "No games match" message shows.
+  - The sheet opens on the version available on the selected device, when the tile's primary is not.
 - **TV.**
   - A "TV mode" toggle, also turned on by `?tv=1`, adds larger tiles, a visible focus ring,
     and spatial arrow-key navigation (`focus.js`).
@@ -816,6 +842,10 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
   - **Versions (§6.2):** the group key, the primary-member order and label extraction over
     the measured file names; counts, paging and search by group; a re-sync keeps the same
     primary; launching a version that isn't the primary.
+  - **Surprise me (§7.4):** the pick always satisfies the filter and the device, every
+    eligible tile can come up (a seeded random source), an empty result is a 404 `no_match` on
+    both apps, and the route is walked by the leak test. A browser test filters to one system and
+    presses the button.
   - **Leak test (§9.1):** no paths or hosts in any API response.
   - **Remote app:** every write route returns 404. No JWT → 403, bad AUD → 403, expired →
     403, valid → 200. Startup refusal without settings.

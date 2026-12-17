@@ -167,6 +167,10 @@ async def test_no_response_leaks_a_path_or_host(core: Core, sim: Simulation) -> 
             record(f"{label} games office", await client.get("/api/games?device=office"))
             record(f"{label} games family", await client.get("/api/games?device=family-room&only_device=0"))
             record(f"{label} games q", await client.get("/api/games?q=sonic"))
+            record(f"{label} random", await client.get("/api/games/random"))
+            record(f"{label} random office", await client.get("/api/games/random?device=office"))
+            record(f"{label} random none", await client.get("/api/games/random?q=zzzzzz"))
+            record(f"{label} random unknown device", await client.get("/api/games/random?device=nope"))
             listing = (await client.get("/api/games?show_unavailable=1&limit=500")).json()["games"]
             assert listing
             for game in listing:

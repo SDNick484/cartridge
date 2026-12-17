@@ -1,9 +1,10 @@
+import random
 import sqlite3
 from pathlib import Path
 
 import pytest
 
-from cartridge.db import _MIGRATIONS, Database, HistoryRow, fts_query
+from cartridge.db import _MIGRATIONS, Database, GameFilter, HistoryRow, fts_query
 
 T0 = "2026-11-07T10:00:00Z"
 T1 = "2026-11-07T11:00:00Z"
@@ -25,17 +26,8 @@ def add(db: Database, gid: str, title: str, system: str = "snes", device: str | 
 
 
 def titles(db: Database, **kw: object) -> list[str]:
-    args: dict[str, object] = {
-        "system": None,
-        "q": None,
-        "present_on": None,
-        "favorites": False,
-        "include_unavailable": False,
-        "offset": 0,
-        "limit": 100,
-    }
-    args.update(kw)
-    rows, _total = db.query_games(**args)  # type: ignore[arg-type]
+    paging = {"offset": kw.pop("offset", 0), "limit": kw.pop("limit", 100)}
+    rows, _total = db.query_games(GameFilter(**kw), **paging)  # type: ignore[arg-type]
     return [r.title for r in rows]
 
 
@@ -103,9 +95,7 @@ def test_query_present_on_and_system_filters(db: Database) -> None:
     add(db, "g5", "Echo")
     assert titles(db, present_on="office") == ["Beta"]
     assert titles(db, system="genesis") == ["Charlie"]
-    rows, total = db.query_games(
-        system=None, q=None, present_on=None, favorites=False, include_unavailable=False, offset=1, limit=2
-    )
+    rows, total = db.query_games(GameFilter(), offset=1, limit=2)
     assert total == 5
     assert [r.title for r in rows] == ["Beta", "Charlie"]
     assert [r.system_name for r in rows] == ["Super Nintendo", "Genesis"]
@@ -117,9 +107,7 @@ def test_query_orders_by_sort_title_then_id(db: Database) -> None:
     add(db, "b", "The Same")
     add(db, "a", "Same")
     add(db, "c", "Zed")
-    rows, _ = db.query_games(
-        system=None, q=None, present_on=None, favorites=False, include_unavailable=False, offset=0, limit=10
-    )
+    rows, _ = db.query_games(GameFilter(), offset=0, limit=10)
     assert [r.id for r in rows] == ["a", "b", "c"]
 
 
@@ -306,3 +294,79 @@ def test_ping_reruns_quick_check_at_most_once_a_minute(db: Database) -> None:
     now[0] += 61
     assert db.ping()
     assert checks() == 2
+
+
+# -- pick_game (spec 7.4) ---------------------------------------------------------------------------
+
+
+def picks(db: Database, f: GameFilter, n: int = 200, seed: int = 7) -> set[str]:
+    rng = random.Random(seed)
+    found = set()
+    for _ in range(n):
+        row = db.pick_game(f, rng)
+        assert row is not None
+        found.add(row.id)
+    return found
+
+
+def test_pick_satisfies_the_filter_and_every_eligible_tile_can_come_up(db: Database) -> None:
+    for gid, title, system in (("a", "Alpha", "snes"), ("b", "Beta", "snes"), ("c", "Charlie", "snes")):
+        add(db, gid, title, system)
+    add(db, "g", "Gamma", "genesis")
+    add(db, "o", "Omega", device="office")
+    assert picks(db, GameFilter()) == {"a", "b", "c", "g", "o"}
+    assert picks(db, GameFilter(system="snes")) == {"a", "b", "c", "o"}
+    assert picks(db, GameFilter(system="genesis")) == {"g"}
+    assert picks(db, GameFilter(present_on="office")) == {"o"}
+    assert picks(db, GameFilter(system="snes", present_on="family-room")) == {"a", "b", "c"}
+    assert picks(db, GameFilter(q="bet")) == {"b"}
+    db.set_favorite("c", True, T0)
+    db.set_favorite("g", True, T0)
+    assert picks(db, GameFilter(favorites=True)) == {"c", "g"}
+    assert picks(db, GameFilter(favorites=True, system="snes")) == {"c"}
+
+
+def test_pick_is_reproducible_from_a_seed_and_uniform_over_tiles(db: Database) -> None:
+    for gid in "abcd":
+        add(db, gid, gid.upper())
+    first = [db.pick_game(GameFilter(), r).id for r in [random.Random(3)] for _ in range(5)]  # type: ignore[union-attr]
+    again = [db.pick_game(GameFilter(), r).id for r in [random.Random(3)] for _ in range(5)]  # type: ignore[union-attr]
+    assert first == again
+    rng = random.Random(11)
+    counts = {gid: 0 for gid in "abcd"}
+    for _ in range(2000):
+        counts[db.pick_game(GameFilter(), rng).id] += 1  # type: ignore[union-attr]
+    assert all(400 < n < 600 for n in counts.values()), counts
+
+
+def test_pick_counts_a_group_once_however_many_versions_it_has(db: Database) -> None:
+    add(db, "single", "Solo Quest")
+    for i in range(5):
+        add(db, f"v{i}", "Many Versions")
+    db.set_grouping([("single", "", 0, "single")] + [("many", f"v{i}", i, f"v{i}") for i in range(5)])
+    rng = random.Random(5)
+    got = [db.pick_game(GameFilter(), rng).title for _ in range(600)]  # type: ignore[union-attr]
+    assert 220 < got.count("Many Versions") < 380, got.count("Many Versions")
+    assert all(r.is_primary for r in (db.pick_game(GameFilter(), rng) for _ in range(50)) if r)  # type: ignore[misc]
+
+
+def test_pick_on_a_device_needs_its_core_unlike_the_list(db: Database) -> None:
+    add(db, "a", "Alpha")
+    add(db, "g", "Gamma", "genesis")
+    db.set_device_system("family-room", "snes", True, 1, T0)
+    db.set_device_system("family-room", "genesis", False, 1, T0)  # on the device, but no core for it
+    assert titles(db, present_on="family-room") == ["Alpha", "Gamma"]
+    assert picks(db, GameFilter(present_on="family-room", launchable=True)) == {"a"}
+    # Without a device there is nothing to be launchable on.
+    assert picks(db, GameFilter(launchable=True)) == {"a", "g"}
+
+
+def test_pick_with_nothing_matching_is_none(db: Database) -> None:
+    rng = random.Random(1)
+    assert db.pick_game(GameFilter(), rng) is None  # an empty catalog
+    add(db, "a", "Alpha")
+    assert db.pick_game(GameFilter(q="zzz"), rng) is None
+    assert db.pick_game(GameFilter(system="genesis"), rng) is None
+    assert db.pick_game(GameFilter(favorites=True), rng) is None
+    assert db.pick_game(GameFilter(present_on="office"), rng) is None
+    db.pick_game(GameFilter(q='"'), rng)  # FTS syntax can't raise

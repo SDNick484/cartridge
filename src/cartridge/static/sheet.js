@@ -7,7 +7,7 @@
 import { ApiFailure, del, getJSON, newRequestId, postJSON } from "./api.js";
 import { bus, confirmSheet, el, emit, openSheet, toast } from "./dom.js";
 import { deviceByName, getSelected, stateText } from "./devices.js";
-import { REASONS } from "./grid.js";
+import { REASONS, surprise } from "./grid.js";
 
 const ui = {};
 let remote = false;
@@ -21,6 +21,7 @@ export function initSheet(elements, { isRemote }) {
   remote = isRemote;
   ui.play.addEventListener("click", play);
   ui.star.addEventListener("click", toggleStar);
+  ui.again.addEventListener("click", () => busy || surprise());
   ui.dialog.addEventListener("close", () => {
     current = null;
     selectedId = null;
@@ -31,9 +32,13 @@ export function initSheet(elements, { isRemote }) {
   bus.addEventListener("selection-changed", () => current && render());
 }
 
-/** Opens a game's sheet; `preferredId` preselects that version (a recently played one), else the primary. */
-export async function openGame(game, preferredId = null) {
+/**
+ * Opens a game's sheet; `preferredId` preselects that version (a recently played one), else the primary.
+ * A sheet opened by Surprise me carries its own button to pick another, since the sheet covers the header's.
+ */
+export async function openGame(game, preferredId = null, { viaSurprise: picked = false } = {}) {
   current = game;
+  ui.again.hidden = !picked;
   selectedId = versionsOf(game).some((v) => v.id === preferredId) ? preferredId : game.id;
   setError("");
   render();

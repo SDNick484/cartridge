@@ -21,7 +21,7 @@ from cartridge import __version__
 from cartridge.art import ArtCache
 from cartridge.catalog import Catalog
 from cartridge.config import Devices, Settings
-from cartridge.db import Database
+from cartridge.db import Database, GameFilter
 from cartridge.events import EventHub
 from cartridge.launch import LaunchService
 from cartridge.registry import DeviceRegistry, TargetFactory
@@ -183,13 +183,7 @@ class Background:
         ids: list[str] = []
         while True:
             rows, total = self.core.db.query_games(
-                system=None,
-                q=None,
-                present_on=name,
-                favorites=False,
-                include_unavailable=True,
-                offset=len(ids),
-                limit=PREFETCH_PAGE,
+                GameFilter(present_on=name, include_unavailable=True), offset=len(ids), limit=PREFETCH_PAGE
             )
             ids.extend(r.id for r in rows)
             if not rows or len(ids) >= total:

@@ -7,6 +7,7 @@ strings supplied by callers, so tests need no clock.
 
 from __future__ import annotations
 
+import random
 import sqlite3
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -137,6 +138,18 @@ class GameRow:
     variant_label: str  # what tells it apart from the other members of its group
     variant_rank: int | None  # its place among the members the sheet offers, 0 = primary; None when not offered
     is_primary: bool  # the group's tile
+
+
+@dataclass(frozen=True)
+class GameFilter:
+    """What the game list narrows to; the list and the random pick take the same one (spec 7)."""
+
+    system: str | None = None
+    q: str | None = None
+    present_on: str | None = None  # only games present on this device
+    favorites: bool = False
+    include_unavailable: bool = False
+    launchable: bool = False  # with present_on: also only systems whose core the device has (the pick sets it)
 
 
 @dataclass(frozen=True)
@@ -462,46 +475,64 @@ class Database:
         ).fetchall()
         return [self._game_row(r) for r in rows]
 
-    def query_games(
-        self,
-        *,
-        system: str | None,
-        q: str | None,
-        present_on: str | None,
-        favorites: bool,
-        include_unavailable: bool,
-        offset: int,
-        limit: int,
-    ) -> tuple[list[GameRow], int]:
-        """One row per group (its primary member), for groups with an offered member that passes every filter.
+    @staticmethod
+    def _tiles_where(f: GameFilter) -> tuple[str, list[object]]:
+        """The WHERE clause for the primary rows of the groups an offered member of which passes every filter.
 
-        Each filter is one (condition on the member ``m``, parameters) entry below; a new filter is one more line.
+        The one place a list filter lives: each filter is one (condition on the member ``m``, parameters) entry, and
+        a new filter is one more line. The list (``query_games``) and the pick (``pick_game``) both build on it.
         """
-        match = fts_query(q) if q is not None else None
+        match = fts_query(f.q) if f.q is not None else None
         filters: list[tuple[str, tuple[object, ...]] | None] = [
             ("m.variant_rank IS NOT NULL", ()),  # offered members only
-            ("m.system_id = ?", (system,)) if system is not None else None,
+            ("m.system_id = ?", (f.system,)) if f.system is not None else None,
             ("m.seq IN (SELECT rowid FROM games_fts WHERE games_fts MATCH ?)", (match,)) if match is not None else None,
             (
                 "EXISTS (SELECT 1 FROM device_media dm WHERE dm.game_id = m.id AND dm.device = ? AND dm.present = 1)",
-                (present_on,),
+                (f.present_on,),
             )
-            if present_on is not None
+            if f.present_on is not None
             else None,
-            (_present_anywhere("m"), ()) if present_on is None and not include_unavailable else None,
-            ("m.id IN (SELECT game_id FROM favorites)", ()) if favorites else None,
+            (
+                "EXISTS (SELECT 1 FROM device_systems ds WHERE ds.device = ? AND ds.system_id = m.system_id "
+                "AND ds.available = 1)",
+                (f.present_on,),
+            )
+            if f.present_on is not None and f.launchable
+            else None,
+            (_present_anywhere("m"), ()) if f.present_on is None and not f.include_unavailable else None,
+            ("m.id IN (SELECT game_id FROM favorites)", ()) if f.favorites else None,
         ]
-        where = [f for f in filters if f is not None]
+        where = [x for x in filters if x is not None]
         params = [p for _, ps in where for p in ps]
         clause = (
             " WHERE g.is_primary = 1 AND g.group_key IN "
             f"(SELECT m.group_key FROM games m WHERE {' AND '.join(cond for cond, _ in where)})"
         )
+        return clause, params
+
+    def query_games(self, f: GameFilter, *, offset: int, limit: int) -> tuple[list[GameRow], int]:
+        """One row per group (its primary member), for groups with an offered member that passes the filter."""
+        clause, params = self._tiles_where(f)
         total = int(self._conn.execute(f"SELECT COUNT(*) FROM games g{clause}", params).fetchone()[0])
         rows = self._conn.execute(
             f"{self._GAME_SELECT}{clause} ORDER BY g.sort_title, g.id LIMIT ? OFFSET ?", [*params, limit, offset]
         ).fetchall()
         return [self._game_row(r) for r in rows], total
+
+    def pick_game(self, f: GameFilter, rng: random.Random) -> GameRow | None:
+        """One tile chosen uniformly from those ``query_games`` would list, or None when there are none.
+
+        Counts, draws an index and reads that one row, so nothing but the winner is loaded.
+        """
+        clause, params = self._tiles_where(f)
+        total = int(self._conn.execute(f"SELECT COUNT(*) FROM games g{clause}", params).fetchone()[0])
+        if total == 0:
+            return None
+        row = self._conn.execute(
+            f"{self._GAME_SELECT}{clause} ORDER BY g.sort_title, g.id LIMIT 1 OFFSET ?", [*params, rng.randrange(total)]
+        ).fetchone()
+        return None if row is None else self._game_row(row)
 
     def presence(self, game_ids: Sequence[str]) -> dict[str, dict[str, PresenceRow]]:
         out: dict[str, dict[str, PresenceRow]] = {}
