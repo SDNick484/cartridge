@@ -276,6 +276,32 @@ async def test_no_response_leaks_a_path_or_host(core: Core, sim: Simulation) -> 
         assert reset.status_code == 200
         none = record("lan ribbon none", await lan.request("DELETE", "/api/ribbon", content=b"{}", headers=W))
         assert none.status_code == 404
+        # a system icon uploaded in the browser (spec 10): the answers, both apps' systems while it shows, a refusal
+        assert ("PUT", "/api/systems/{id}/icon") in LAN_WRITE_ROUTES
+        assert ("DELETE", "/api/systems/{id}/icon") in LAN_WRITE_ROUTES
+        icon_url = "/api/systems/NES/icon"
+        icon_up = record("lan icon", await lan.put(icon_url, content=tiny_png(), headers=image))
+        assert icon_up.status_code == 200 and icon_up.json()["icon_uploaded"] is True
+        assert set(icon_up.json()) == {
+            "id",
+            "name",
+            "manufacturer",
+            "game_count",
+            "pinned",
+            "icon_url",
+            "icon_uploaded",
+        }
+        for label, client in (("lan", lan), ("remote", remote)):
+            got = record(f"{label} systems with icon", await client.get("/api/systems"))
+            urls = {s["id"]: s["icon_url"] for s in got.json()}
+            assert urls["NES"].startswith("/icons/NES?v=") and "uploads" not in json.dumps(got.json())
+            record(f"{label} uploaded icon", await client.get(urls["NES"]))
+        icon_refused = record("lan icon refused", await lan.put(icon_url, content=b"GIF89a", headers=image))
+        assert icon_refused.status_code == 415
+        icon_down = record("lan icon removed", await lan.request("DELETE", icon_url, content=b"{}", headers=W))
+        assert icon_down.status_code == 200 and icon_down.json()["icon_uploaded"] is False
+        icon_none = record("lan no icon", await lan.request("DELETE", icon_url, content=b"{}", headers=W))
+        assert icon_none.status_code == 404
         menu = record("lan menu", await lan.post("/api/devices/family-room/menu", content=b"{}", headers=W))
         assert menu.status_code == 200
         await wait_for(lambda: core.registry.status("family-room").now_playing is None)

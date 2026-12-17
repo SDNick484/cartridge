@@ -974,3 +974,21 @@ body.tv .ribbon-main input {
   width: 32px;
   height: 32px;
 }
+
+.ribbon-icon {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ribbon-icon .icon-status {
+  flex: 1 1 160px;
+}
+
+.ribbon-icon [hidden],
+body.tv .ribbon-icon,
+body.tv #ribbon-icon-hint {
+  display: none; /* TV mode: a file picker isn't a D-pad task, as with the cover controls */
+}

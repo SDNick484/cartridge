@@ -3,8 +3,9 @@
 The LAN side has no login, so every request must look like it came straight from a browser on this
 network: no proxy headers, a Host we serve, and for writes a JSON content type, the ``X-Cartridge``
 header (which forces a CORS preflight no page of ours answers) and a same-site Origin. No route or
-middleware ever sets ``Access-Control-*``. The one non-JSON body is a cover upload (``PUT
-/api/games/{id}/art``): an ``image/*`` type there, which the route then narrows to PNG, JPEG or WebP.
+middleware ever sets ``Access-Control-*``. The only non-JSON bodies are a cover upload (``PUT
+/api/games/{id}/art``) and a system icon upload (``PUT /api/systems/{id}/icon``): an ``image/*`` type there,
+which the route then narrows to PNG, JPEG or WebP for a cover and PNG or WebP for an icon.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ from cartridge.art import EXTENSIONS, MAX_BYTES, sniff
 from cartridge.catalog import RIBBON_MAX, SyncRateLimited
 from cartridge.core import Core
 from cartridge.errors import ApiError
+from cartridge.icons import MAX_BYTES as ICON_MAX_BYTES
+from cartridge.icons import is_safe_id, signature_type
 from cartridge.ids import is_game_id
 from cartridge.launch import LaunchRequest
 from cartridge.web.common import (
@@ -41,7 +44,7 @@ from cartridge.web.common import (
     SecurityHeadersMiddleware,
     read_routes,
 )
-from cartridge.web.dto import game_detail_dto
+from cartridge.web.dto import game_detail_dto, system_dto
 
 log = logging.getLogger(__name__)
 
@@ -62,7 +65,8 @@ SAFE_METHODS = frozenset({"GET", "HEAD"})
 WILDCARD_BINDS = frozenset({"", "0.0.0.0", "::"})
 MAX_BODY = 4096
 RIBBON_BODY = 16384  # 200 ids at up to 64 characters would not fit MAX_BODY
-UPLOAD_PATH = re.compile(r"/api/games/[^/]+/art")  # with PUT: the one route whose body isn't JSON (spec 9.5)
+UPLOAD_PATH = re.compile(r"/api/games/[^/]+/art")  # with PUT: a route whose body isn't JSON (spec 9.5)
+ICON_UPLOAD_PATH = re.compile(r"/api/systems/[^/]+/icon")  # with PUT: the other one
 
 # (path, methods, handler name): the one table write_routes() builds from and LAN_WRITE_ROUTES lists,
 # so tests that iterate the latter can't miss a route.
@@ -73,6 +77,7 @@ WRITE_SPECS: list[tuple[str, tuple[str, ...], str]] = [
     ("/api/favorites/{id}", ("POST", "DELETE"), "favorite"),
     ("/api/games/{id}/art", ("PUT", "DELETE"), "cover"),
     ("/api/ribbon", ("PUT", "DELETE"), "ribbon"),
+    ("/api/systems/{id}/icon", ("PUT", "DELETE"), "system_icon"),
 ]
 LAN_WRITE_ROUTES: list[tuple[str, str]] = [(m, path) for path, methods, _ in WRITE_SPECS for m in methods]
 
@@ -145,9 +150,10 @@ class LanGuard:
         if scope["method"] in SAFE_METHODS:
             return None
         content_type = headers.get("content-type", "").split(";")[0].strip().lower()
-        if scope["method"] == "PUT" and UPLOAD_PATH.fullmatch(scope["path"]):
+        is_cover = UPLOAD_PATH.fullmatch(scope["path"]) is not None
+        if scope["method"] == "PUT" and (is_cover or ICON_UPLOAD_PATH.fullmatch(scope["path"])):
             if not content_type.startswith("image/"):  # which image types are allowed is the route's 415
-                return "A cover must be sent as the image itself."
+                return f"A {'cover' if is_cover else 'picture'} must be sent as the image itself."
         elif content_type != "application/json":
             return "Writes must be sent as application/json."
         if headers.get("x-cartridge") != "1":
@@ -260,6 +266,26 @@ def take_settings_write(core: Core) -> None:
             f"Too many settings were saved just now; wait {seconds} s and try again.",
             retry_after=seconds,
         )
+
+
+# -- icons chosen in the browser (spec 9.5, 9.6, 10) ------------------------------------------------
+
+
+ICON_TYPES = frozenset({"image/png", "image/webp"})
+
+
+def _icon_too_large() -> ApiError:
+    return ApiError(413, "too_large", f"That image is too large; an icon can be up to {ICON_MAX_BYTES // 1024} KB.")
+
+
+async def _read_icon(request: Request) -> bytes:
+    """The body, read in chunks and dropped as soon as it passes the icon limit. Never logged."""
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > ICON_MAX_BYTES:
+            raise _icon_too_large()
+    return bytes(body)
 
 
 def _ribbon_systems(known: dict[str, str], data: dict[str, Any]) -> list[str]:
@@ -391,6 +417,50 @@ def write_routes(core: Core) -> list[BaseRoute]:
         core.catalog.announce_ribbon()
         return JSONResponse({"systems": systems, "stored": True})
 
+    async def system_icon(request: Request) -> Response:
+        """PUT stores an icon for one system; DELETE removes only that upload, so a dropped-in file or the bundled
+        drawing shows again. Checks run in the order of spec 10, each with its own error; the answer is the system."""
+        system_id = core.catalog.system_ids().get(request.path_params["id"].lower())
+        if system_id is None:  # 404, spelled as the catalog spells it
+            raise ApiError(404, "unknown_system", "That system isn't in the catalog.")
+        if not is_safe_id(system_id):
+            raise _bad("That system's id can't be used to name an icon file.")
+        delete = request.method == "DELETE"
+        content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+        if not delete:
+            if content_type not in ICON_TYPES:  # 415
+                raise ApiError(
+                    415, "unsupported_type", "An icon must be a PNG or WebP image; SVG and JPEG aren't accepted."
+                )
+            declared = request.headers.get("content-length")
+            if declared is not None and not (declared.isascii() and declared.isdigit()):
+                raise _bad("Content-Length must be a whole number.")
+            if declared is not None and int(declared) > ICON_MAX_BYTES:  # 413, before a byte is read
+                raise _icon_too_large()
+        take_settings_write(core)  # 429: the settings bucket, taken before the body is read
+        if delete:
+            await _no_body(request)
+            if not core.icons.remove(system_id):
+                raise ApiError(404, "no_upload", "This system has no icon of your own to remove.")
+        else:
+            data = await _read_icon(request)  # 413 as soon as the stream passes the limit
+            if signature_type(data[:12]) != content_type:  # 415: the first bytes must be what the type says
+                raise ApiError(
+                    415, "unsupported_type", "That file isn't the PNG or WebP image it says it is; choose another."
+                )
+            try:
+                core.icons.store(system_id, data, content_type)
+            except OSError as exc:  # the message would carry a server path: log the class only
+                log.warning("Could not store an uploaded icon for %s: %s", system_id, type(exc).__name__)
+                raise ApiError(
+                    507, "not_stored", "The icon couldn't be saved; check the server's free disk space."
+                ) from None
+        core.catalog.announce_ribbon()  # other open browsers read /api/systems again
+        item = next((s for s in core.catalog.systems() if s.id == system_id), None)
+        if item is None:  # the system lost its games meanwhile
+            raise ApiError(404, "unknown_system", "That system isn't in the catalog.")
+        return JSONResponse(system_dto(item, core.icons))
+
     handlers = {
         "launch": launch,
         "menu": menu,
@@ -398,6 +468,7 @@ def write_routes(core: Core) -> list[BaseRoute]:
         "favorite": favorite,
         "cover": cover,
         "ribbon": ribbon,
+        "system_icon": system_icon,
     }
     return [Route(path, handlers[name], methods=list(methods)) for path, methods, name in WRITE_SPECS]
 

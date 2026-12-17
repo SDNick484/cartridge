@@ -84,6 +84,7 @@ class SystemDTO(TypedDict):
     game_count: int
     pinned: bool
     icon_url: str  # always set: a custom icon's route (with a version), else a bundled file
+    icon_uploaded: bool  # the icon in use was chosen in the browser, so it can be put back to the default
 
 
 class AvailabilityDTO(TypedDict):
@@ -356,6 +357,7 @@ def system_dto(s: SystemItem, icons: IconStore) -> SystemDTO:
         game_count=s.game_count,
         pinned=s.pinned,
         icon_url=icons.url(s.id),
+        icon_uploaded=icons.is_upload(s.id),
     )
 
 

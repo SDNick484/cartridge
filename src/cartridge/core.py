@@ -91,7 +91,8 @@ async def build_core(
             uploads_dir=settings.data_dir / "uploads",  # beside the cache, never in it (spec 8.4)
         )
         launcher = LaunchService(catalog, registry, db, hub)
-        icons = IconStore(settings.data_dir / "icons")  # optional; never created here
+        # icons: the optional folder is never created here; uploaded icons live in their own folder under uploads
+        icons = IconStore(settings.data_dir / "icons", settings.data_dir / "uploads" / "icons")
         core = Core(settings, db, registry, catalog, art, hub, launcher, icons, http=client)
         await registry.start()
     except BaseException:
