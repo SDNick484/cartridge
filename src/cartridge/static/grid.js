@@ -3,6 +3,7 @@
 import { getJSON } from "./api.js";
 import { bus, clear, el, emit, toast } from "./dom.js";
 import { deviceByName, getDevices, getSelected, syncNow, usable } from "./devices.js";
+import { ratingBadge } from "./stars.js";
 
 const PAGE_SIZE = 120;
 const MAX_LIMIT = 500; // the server caps a page here
@@ -84,6 +85,7 @@ export function initGrid(elements, { isRemote, hasSynced, open }) {
     if (view === "favorites" || narrowing().favorites) refresh();
   });
   bus.addEventListener("cover-changed", (event) => showCover(event.detail));
+  bus.addEventListener("rating-changed", (event) => showRating(event.detail));
   renderToggle();
 }
 
@@ -550,11 +552,21 @@ function showCover(game) {
   }
 }
 
+/** A game was rated or cleared in the sheet: its tile shows the stars under the title (or none) without a reload. */
+function showRating(game) {
+  for (const node of ui.grid.querySelectorAll(".tile")) {
+    if (node.dataset.id !== game.id) continue;
+    node.querySelector(".tile-rating")?.remove();
+    if (node._game) node._game.rating = game.rating; // the sheet this tile opens starts from the new stars
+    if (game.rating != null) node.querySelector(".tile-title").after(ratingBadge(game.rating));
+  }
+}
+
 const versionCount = (game) => (Array.isArray(game.variants) ? game.variants.length : 1);
 
 function tile(game) {
   const reason = unavailableReason(game);
-  return el(
+  const node = el(
     "button",
     {
       type: "button",
@@ -564,11 +576,14 @@ function tile(game) {
     },
     el("span", { class: "frame" }, el("img", { src: tileArt(game), loading: "lazy", alt: "" })),
     el("span", { class: "tile-title", text: game.title }),
+    game.rating != null ? ratingBadge(game.rating) : null,
     el("span", { class: "tile-sub", text: game.system_name }),
     versionCount(game) > 1 ? el("span", { class: "tile-versions", text: `${versionCount(game)} versions` }) : null,
     game.recent ? el("span", { class: "tile-sub", text: recentLine(game.recent) }) : null,
     reason ? el("span", { class: "tile-reason", text: reason }) : null,
   );
+  node._game = game;
+  return node;
 }
 
 /** Which device it was played on (spec 7.2), and how stale that device's history is when it is offline. */

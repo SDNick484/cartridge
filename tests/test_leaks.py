@@ -273,6 +273,23 @@ async def test_no_response_leaks_a_path_or_host(core: Core, sim: Simulation) -> 
         )
         assert refused_ribbon.status_code == 400
         reset = record("lan ribbon reset", await lan.request("DELETE", "/api/ribbon", content=b"{}", headers=W))
+        # ratings: the writes' answers and errors, then both apps' DTOs and stats while a game is rated
+        rate_url = f"/api/games/{METROID}/rating"
+        assert ("PUT", "/api/games/{id}/rating") in LAN_WRITE_ROUTES
+        assert ("DELETE", "/api/games/{id}/rating") in LAN_WRITE_ROUTES
+        rated = record("lan rating", await lan.put(rate_url, content=b'{"stars": 3.5}', headers=W))
+        assert rated.status_code == 200 and rated.json()["rating"] == 3.5
+        refused_rating = record("lan rating refused", await lan.put(rate_url, content=b'{"stars": 7}', headers=W))
+        assert refused_rating.status_code == 400
+        for label, client in (("lan", lan), ("remote", remote)):
+            record(f"{label} game with rating", await client.get(f"/api/games/{METROID}"))
+            record(f"{label} games with rating", await client.get("/api/games?show_unavailable=1&limit=500"))
+            rated_stats = record(f"{label} stats with rating", await client.get("/api/stats?period=all"))
+            assert rated_stats.json()["ratings"]["top"][0]["game"] == METROID
+        unrated = record("lan rating cleared", await lan.request("DELETE", rate_url, content=b"{}", headers=W))
+        assert unrated.status_code == 200 and unrated.json()["rating"] is None
+        none_left = record("lan no rating", await lan.request("DELETE", rate_url, content=b"{}", headers=W))
+        assert none_left.status_code == 404
         assert reset.status_code == 200
         none = record("lan ribbon none", await lan.request("DELETE", "/api/ribbon", content=b"{}", headers=W))
         assert none.status_code == 404

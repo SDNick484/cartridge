@@ -156,6 +156,15 @@ _MIGRATIONS = [
     """
     CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, changed_at TEXT NOT NULL);
     """,
+    # version 7: what the household thinks of a game (spec 6.3, 10): half stars, one row per rated version, and at most
+    # one per tile (setting one clears the tile's others; a regroup keeps the newest).
+    """
+    CREATE TABLE ratings (
+        game_id TEXT PRIMARY KEY REFERENCES games(id),
+        half_stars INTEGER NOT NULL CHECK (half_stars BETWEEN 1 AND 10),
+        rated_at TEXT NOT NULL
+    );
+    """,
 ]
 
 
@@ -437,6 +446,29 @@ class CoverCounts:
     not_looked_up: int
 
 
+@dataclass(frozen=True)
+class RatedTile:
+    """One rated tile (spec 10): its primary member, the rating in half stars and what it was played for."""
+
+    game_id: str  # the tile's primary member
+    title: str
+    system_id: str
+    system_name: str
+    half_stars: int
+    seconds: int  # time played over every version, all time
+    last_played: str | None  # newest session start over every version; None when never played
+
+
+@dataclass(frozen=True)
+class RatedSystem:
+    """The tiles of one system that are rated."""
+
+    id: str
+    name: str
+    rated: int
+    half_stars: int  # the sum of the ratings, so the caller can average without rounding twice
+
+
 def fts_query(q: str) -> str | None:
     """Turn user text into a prefix-AND FTS5 query; every token is quoted so syntax can't leak."""
     tokens = [t for t in q.split() if t]
@@ -599,6 +631,7 @@ class Database:
             "UPDATE games SET group_key = ?, variant_label = ?, variant_rank = ?, is_primary = (? IS 0) WHERE id = ?",
             [(key, label, rank, rank, gid) for key, label, rank, gid in rows],
         )
+        self._settle_ratings()
 
     # -- sync runs ---------------------------------------------------------------------------
 
@@ -856,6 +889,99 @@ class Database:
             "COALESCE(SUM(kind = 'none'), 0), COALESCE(SUM(kind = 'new'), 0) FROM k"
         ).fetchone()
         return CoverCounts(int(r[0]), int(r[1]), int(r[2]), int(r[3]))
+
+    # -- ratings (spec 6.3, 10): a rating belongs to a tile, and is stored on the version it was set from -------------
+    # The rating of a tile is the one row of its group's members (``_settle_ratings`` keeps it one).
+
+    _RATED = (
+        "SELECT t.group_key, t.system_id, rt.half_stars, rt.rated_at FROM "
+        f"(SELECT v.group_key, MIN(v.system_id) AS system_id FROM ({_TILE_MEMBERS}) v GROUP BY v.group_key) t "
+        "JOIN games rg ON rg.group_key = t.group_key JOIN ratings rt ON rt.game_id = rg.id"
+    )
+
+    def set_rating(self, game_id: str, half_stars: int, now: str) -> None:
+        """Rate the tile ``game_id`` belongs to from that version: any rating on its other versions goes, in the
+        same transaction, so a tile never has two. ``half_stars`` is 1 to 10 (the table refuses anything else)."""
+        with self.transaction():
+            self._clear_group_ratings(game_id)
+            self._conn.execute(
+                "INSERT INTO ratings(game_id, half_stars, rated_at) VALUES (?, ?, ?)", (game_id, half_stars, now)
+            )
+
+    def clear_rating(self, game_id: str) -> bool:
+        """Remove the rating of the tile ``game_id`` belongs to; False when it has none."""
+        return self._clear_group_ratings(game_id) > 0
+
+    def _clear_group_ratings(self, game_id: str) -> int:
+        return self._conn.execute(
+            "DELETE FROM ratings WHERE game_id IN (SELECT m.id FROM games m "
+            "WHERE m.group_key = (SELECT g.group_key FROM games g WHERE g.id = ?))",
+            (game_id,),
+        ).rowcount
+
+    def _settle_ratings(self) -> None:
+        """After a regroup: a tile that came to hold two rated versions keeps the one set last (ties: the later id)."""
+        self._conn.execute(
+            "DELETE FROM ratings WHERE game_id IN (SELECT game_id FROM ("
+            "SELECT rt.game_id, ROW_NUMBER() OVER "
+            "(PARTITION BY g.group_key ORDER BY rt.rated_at DESC, rt.game_id DESC) AS rn "
+            "FROM ratings rt JOIN games g ON g.id = rt.game_id) WHERE rn > 1)"
+        )
+
+    def group_ratings(self, group_keys: Sequence[str]) -> dict[str, int]:
+        """The rating of each of these tiles that has one, in half stars, by group key."""
+        if not group_keys:
+            return {}
+        rows = self._conn.execute(
+            "SELECT g.group_key, rt.half_stars FROM ratings rt JOIN games g ON g.id = rt.game_id "
+            f"WHERE g.group_key IN ({_marks(len(group_keys))})",
+            list(group_keys),
+        ).fetchall()
+        return {r["group_key"]: int(r["half_stars"]) for r in rows}
+
+    def rating_counts(self) -> dict[int, int]:
+        """Rated tiles (the grid's own: an offered member some device has) by rating, in half stars."""
+        rows = self._conn.execute(
+            f"SELECT r.half_stars, COUNT(*) AS n FROM ({self._RATED}) r GROUP BY r.half_stars"
+        ).fetchall()
+        return {int(r["half_stars"]): int(r["n"]) for r in rows}
+
+    def rating_by_system(self) -> list[RatedSystem]:
+        """Per system with a rated tile: how many are rated and the sum of their ratings, most rated first."""
+        rows = self._conn.execute(
+            f"SELECT s.id, s.name, COUNT(*) AS rated, SUM(r.half_stars) AS half_stars FROM ({self._RATED}) r "
+            "JOIN systems s ON s.id = r.system_id GROUP BY s.id ORDER BY rated DESC, s.name, s.id"
+        ).fetchall()
+        return [RatedSystem(**dict(r)) for r in rows]
+
+    def rated_tiles(self, *, min_half_stars: int, not_played_since: str | None, limit: int) -> list[RatedTile]:
+        """Rated tiles, best first (ties: most time played, then title), at most ``limit``.
+
+        ``min_half_stars`` keeps the ones rated at least that; ``not_played_since`` (a session start, as the play
+        stats compare it) keeps only the tiles with no session at or after it, the never played among them, and
+        lists those never played first, then the longest ago. One correlated read per rated tile, over the
+        ``games_group`` and ``history_game`` indexes.
+        """
+        pending = not_played_since is not None
+        rows = self._conn.execute(
+            f"WITH r AS ({self._RATED}), x AS ("
+            "SELECT r.group_key, r.system_id, r.half_stars, "
+            "(SELECT MIN(p.id) FROM games p WHERE p.group_key = r.group_key AND p.is_primary = 1) AS pid, "
+            "(SELECT COALESCE(SUM(h.play_time), 0) FROM history h JOIN games m ON m.id = h.game_id "
+            "WHERE m.group_key = r.group_key) AS seconds, "
+            "(SELECT MAX(h.started_at) FROM history h JOIN games m ON m.id = h.game_id "
+            "WHERE m.group_key = r.group_key) AS last_played FROM r WHERE r.half_stars >= ?) "
+            "SELECT p.id AS game_id, p.title, x.system_id, COALESCE(s.name, x.system_id) AS system_name, "
+            "x.half_stars, x.seconds, x.last_played FROM x JOIN games p ON p.id = x.pid "
+            "LEFT JOIN systems s ON s.id = x.system_id "
+            "WHERE (? = 0 OR x.last_played IS NULL OR x.last_played < ?) "
+            "ORDER BY x.half_stars DESC, "
+            "CASE WHEN ? = 1 THEN x.last_played IS NOT NULL ELSE 0 END, "
+            "CASE WHEN ? = 1 THEN x.last_played ELSE '' END, "
+            "x.seconds DESC, p.sort_title, p.id LIMIT ?",
+            (min_half_stars, int(pending), not_played_since or "", int(pending), int(pending), limit),
+        ).fetchall()
+        return [RatedTile(**dict(r)) for r in rows]
 
     # -- metadata (spec 6.3, 7.1, 10) ----------------------------------------------------------
 

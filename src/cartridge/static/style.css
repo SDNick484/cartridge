@@ -845,6 +845,94 @@ button.stat-row {
   image-rendering: pixelated; /* the games' own pixels, not a blur */
 }
 
+/* -- ratings: stars on a tile, on the sheet and in the Ratings section ------------------------ */
+
+.stars {
+  display: inline-flex;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.star {
+  position: relative;
+  display: inline-block;
+  padding: 0 0.06em;
+  color: var(--line);
+}
+
+.star::before {
+  content: "\2605";
+}
+
+.star.on::after, .star.half::after {
+  content: "\2605";
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  padding-left: 0.06em; /* the glyph sits where the empty star's does, so half a star is half its width */
+  overflow: hidden;
+  color: var(--accent);
+}
+
+.star.on::after {
+  width: 100%;
+}
+
+.star.half::after {
+  width: 50%;
+}
+
+.tile-rating {
+  font-size: 0.8rem;
+}
+
+.rating {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--surface-2);
+  border-radius: 10px;
+}
+
+.rating h3 {
+  font-size: 1rem;
+  color: var(--accent);
+}
+
+.rating-row {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
+/* As wide as Play and the star button above it, so the D-pad's nearest stop below a version is still Play. */
+.rating-stars {
+  display: block;
+  width: 100%;
+  padding: 4px;
+  border-radius: 8px;
+  font-size: 2.2rem;
+  touch-action: manipulation;
+}
+
+.rating-stars[role="slider"] {
+  cursor: pointer;
+}
+
+.rating-stars[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+body.tv .tile-rating {
+  font-size: 1.1rem;
+}
+
+body.tv .rating-stars {
+  font-size: 3rem;
+}
+
 /* -- TV mode ------------------------------------------------------------------------------- */
 
 body.tv {

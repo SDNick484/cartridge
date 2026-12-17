@@ -78,6 +78,7 @@ WRITE_SPECS: list[tuple[str, tuple[str, ...], str]] = [
     ("/api/games/{id}/art", ("PUT", "DELETE"), "cover"),
     ("/api/ribbon", ("PUT", "DELETE"), "ribbon"),
     ("/api/systems/{id}/icon", ("PUT", "DELETE"), "system_icon"),
+    ("/api/games/{id}/rating", ("PUT", "DELETE"), "rating"),
 ]
 LAN_WRITE_ROUTES: list[tuple[str, str]] = [(m, path) for path, methods, _ in WRITE_SPECS for m in methods]
 
@@ -313,6 +314,20 @@ def _ribbon_systems(known: dict[str, str], data: dict[str, Any]) -> list[str]:
     return out
 
 
+# -- ratings (spec 9.5, 10) -------------------------------------------------------------------------
+
+
+def _stars(data: dict[str, Any]) -> float:
+    """The stars of a ``PUT /api/games/{id}/rating`` body: a JSON number from 0.5 to 5 in steps of 0.5."""
+    if set(data) != {"stars"}:
+        raise _bad('A rating is sent as exactly {"stars": 3.5}.')
+    stars = data["stars"]
+    ok = isinstance(stars, int | float) and not isinstance(stars, bool) and math.isfinite(stars)
+    if not ok or not 0.5 <= stars <= 5 or not float(stars * 2).is_integer():
+        raise _bad("stars must be a number from 0.5 to 5 in steps of 0.5; to remove a rating, clear it instead.")
+    return float(stars)
+
+
 def write_routes(core: Core) -> list[BaseRoute]:
     syncs: set[asyncio.Task[object]] = set()  # keeps fire-and-forget syncs alive until they finish
 
@@ -461,6 +476,19 @@ def write_routes(core: Core) -> list[BaseRoute]:
             raise ApiError(404, "unknown_system", "That system isn't in the catalog.")
         return JSONResponse(system_dto(item, core.icons))
 
+    async def rating(request: Request) -> Response:
+        """PUT rates the tile of this version (a rating belongs to the game, not to a version); DELETE clears it.
+        Both answer with the whole game, so the sheet and the tile take the new rating at once."""
+        game_id = known_game(request)  # 404
+        if request.method == "DELETE":
+            await _no_body(request)
+            if not core.catalog.clear_rating(game_id):
+                raise ApiError(404, "no_rating", "This game has no rating to clear.")
+            return updated(game_id)
+        stars = _stars(await _json_object(request))  # 400
+        core.catalog.set_rating(game_id, stars)
+        return updated(game_id)
+
     handlers = {
         "launch": launch,
         "menu": menu,
@@ -469,6 +497,7 @@ def write_routes(core: Core) -> list[BaseRoute]:
         "cover": cover,
         "ribbon": ribbon,
         "system_icon": system_icon,
+        "rating": rating,
     }
     return [Route(path, handlers[name], methods=list(methods)) for path, methods, name in WRITE_SPECS]
 
