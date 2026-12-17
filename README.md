@@ -6,7 +6,7 @@ Cartridge is a self-hosted web app that browses your MiSTer FPGA game library as
 - From outside the house, people you allow through Cloudflare Access get the same catalog read-only. They can never launch or control a device.
 - Nothing in the browser ever sees a ROM path or a device address, and no request can choose a device that isn't in your config.
 
-Status: verified against a simulator only. [HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md) is the checklist for a real MiSTer.
+Status: built against a simulator; a first run on one real MiSTer (2026-12-16) verified 3 of the 11 protocol assumptions. [HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md) is the checklist and records what was seen.
 
 ## Screenshots
 
@@ -167,19 +167,19 @@ Run `cartridge check` first. It is read-only: it validates `devices.yaml` and th
 
 ## Assumptions
 
-Some facts about Zaparoo Core and libretro-thumbnails are taken from documentation and haven't been verified on a real MiSTer. Each is cited in the code as `# ASSUMPTION <id>` and has a checklist in [HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md). When you verify one, change its status here.
+Some facts about Zaparoo Core and libretro-thumbnails are taken from documentation; those marked `unverified` haven't been confirmed on a real MiSTer. Each is cited in the code as `# ASSUMPTION <id>` and has a checklist in [HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md). When you verify one, change its status here.
 
 | Id | Claim | Status |
 |---|---|---|
-| `Z-LEGACY` | MiSTer Core admits unauthenticated plaintext LAN clients for every allow-listed method (incl. `media.image`) | unverified |
-| `Z-ENDPOINT` | `ws://<host>:7497/api/v0.1`, string ids, `ping` answered with `pong` | unverified |
+| `Z-LEGACY` | MiSTer Core admits unauthenticated plaintext LAN clients for every allow-listed method (incl. `media.image`) | verified |
+| `Z-ENDPOINT` | `ws://<host>:7497/api/v0.1`, string ids, `ping` answered with `pong` | verified |
 | `Z-SEARCH-FIELDS` | `media.search` results carry `mediaId`, `name`, `systemId`, `path` (and maybe `relativePath`) | unverified |
 | `C-RELPATH` | `relativePath` is system-folder-relative and identical across devices on one share | unverified |
 | `Z-RUN-WAITS` | `run` returns after the launch, within 30 s | unverified |
 | `Z-STOP-MENU` | `stop` returns the MiSTer to the menu and `media.stopped` follows | unverified |
 | `Z-HISTORY-PATH` | `media.history.mediaPath` and `media.active.mediaPath` equal the indexed path | unverified |
 | `Z-INDEXING` | `media.indexing` signals completion in a detectable way | unverified |
-| `Z-IMAGE` | `media.image` inline returns base64 and `contentType`, and an error or empty result when there is no art | unverified |
+| `Z-IMAGE` | `media.image` inline returns base64 and `contentType`, and an error or empty result when there is no art | verified |
 | `Z-ENC-ERROR` | The encryption-required rejection is error code `-32002` | unverified |
 | `L-THUMB-URL` | libretro-thumbnails URL and character-replacement rule | unverified |
 

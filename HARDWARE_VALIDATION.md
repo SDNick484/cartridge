@@ -4,6 +4,10 @@ Cartridge is built and tested against a simulated Zaparoo Core (`cartridge simul
 
 Setup: a MiSTer with Zaparoo Core installed and its media database built (README, "Install Zaparoo Core on a MiSTer"), its address in `devices.yaml` (use `192.0.2.10` below as a stand-in), Cartridge running, and a WebSocket client such as `websocat` on the same network. Run `cartridge check` first: it should print `office: online`.
 
+## Runs
+
+- **2026-12-16**: one MiSTer Pi, Zaparoo Core 2.25.0 (`platform: mister`), 7011 indexed media, no API key configured. Cartridge 0.1.0 as the OpenRC service on Alpine, `auth: legacy`. Raw calls were sent from a Python WebSocket client on the same network (not `websocat`). The owner watched the MiSTer's screen for the launch and the return to menu. Not run: `Z-INDEXING`, `Z-ENC-ERROR`, `L-THUMB-URL`. Only one MiSTer was available, so nothing across devices was checked.
+
 ## `Z-LEGACY`: unauthenticated LAN access
 
 Claim: MiSTer Core admits unauthenticated plaintext LAN clients for every allow-listed method, including `media.image`.
@@ -13,6 +17,8 @@ Claim: MiSTer Core admits unauthenticated plaintext LAN clients for every allow-
 3. In Cartridge, open the device, run a sync, launch a game, return to menu.
 
 Expected: every call returns a `result`, never an authentication or permission error, and the Cartridge steps work with no credentials configured. If Core refuses, `auth: paired` is needed (out of scope for v1).
+
+Observed 2026-12-16: **verified**. With no credentials, `version`, `media`, `systems`, `launchers`, `media.search`, `media.meta`, `media.image`, `media.active` and `media.history` each returned a `result` to the raw client (`media.image` for a game without art returned a not-found error, not a permission error). `run` and `stop` went through Cartridge: the owner launched an arcade game from the LAN app and saw it start, then used Return to menu and saw the menu. Not covered: a launch onto a busy device with replace.
 
 ## `Z-ENDPOINT`: endpoint, ids and ping
 
@@ -24,6 +30,8 @@ Claim: `ws://<host>:7497/api/v0.1`, string ids, and the text `ping` is answered 
 
 Expected: `pong` for the first; for the second a response whose `id` is the string `"abc"`. The Cartridge card shows the device online and stays online for several minutes (it pings periodically).
 
+Observed 2026-12-16: **verified**. The text `ping` was answered with `pong`, and `version` sent with a string id came back with the same string id and `{"version": "2.25.0", "platform": "mister"}`. Not covered: nobody watched the card stay online for several minutes.
+
 ## `Z-SEARCH-FIELDS`: media.search result shape
 
 Claim: `media.search` results carry `mediaId`, `name`, `systemId` (or `system.id`) and `path`, and maybe `relativePath`.
@@ -32,6 +40,8 @@ Claim: `media.search` results carry `mediaId`, `name`, `systemId` (or `system.id
 2. Inspect the objects in the result.
 
 Expected: each carries `mediaId`, `name`, a system identifier (as `systemId` or `system.id`) and `path`. Note whether `relativePath` is present. After a sync the Cartridge grid lists the library with correct titles and systems, with nothing missing.
+
+Observed 2026-12-16: **the claim needs correcting; still unverified**. Every row carried `mediaId`, `name`, `path` and a nested `system` object with `id`; no row carried `systemId`. Rows also carried `titleId`, `zapScript`, `hasCover` and `tags`. `relativePath` was present on 6062 of 7011 rows and absent on the 949 rows of twelve arcade subsystems (for example `CPS1` and `CPS2`), whose `path` is an `.mra` file that is also listed, with a `relativePath`, under `Arcade`. `media.meta` had no `relativePath` for those rows either. Cartridge's sync logged them as skipped. Nobody compared the grid against the library title by title.
 
 ## `C-RELPATH`: relative paths across devices
 
@@ -42,6 +52,8 @@ Claim: `relativePath` is relative to the system folder and identical across devi
 
 Expected: `relativePath` is the path inside the system folder (no `/media/fat/games/<System>/` prefix) and the same on both devices, and Cartridge shows one game available on both. If it is missing or differs, set `strip_prefixes` per device (README, "Device config") and check again.
 
+Observed 2026-12-16: **partial; the claim needs correcting; still unverified**. `relativePath` began with the Zaparoo system id, then the path inside the system folder: `SNES/<folder>/<file>.zip/<file>.sfc` for a file under `/media/fat/games/SNES/`, `Arcade/<file>.mra` for a file under `/media/fat/_Arcade/`, and `Script/<file>.sh` for a file under `/media/fat/Scripts/`. So it is not system-folder-relative as the claim says. To finish: compare the same game on two MiSTers that share one library.
+
 ## `Z-RUN-WAITS`: run returns after the launch
 
 Claim: `run` returns after the launch has happened, within 30 s.
@@ -50,6 +62,8 @@ Claim: `run` returns after the launch has happened, within 30 s.
 2. Launch a game from Cartridge and time until the UI reports success.
 
 Expected: the reply arrives after the game starts, in under 30 s, and Cartridge reports the launch only once the game is running (the device card shows it as now playing).
+
+Observed 2026-12-16: **partial; still unverified**. The owner launched an arcade game from Cartridge and saw it start; the app reported success after "a few seconds", not timed. `media.history` afterwards showed the session. To finish: time a raw `run` and see whether the reply comes before or after the game is on screen, and confirm the device card shows it as now playing.
 
 ## `Z-STOP-MENU`: stop returns to the menu
 
@@ -61,6 +75,8 @@ Claim: `stop` returns the MiSTer to the menu, and `media.stopped` follows (or `m
 
 Expected: the MiSTer shows its menu, `media.stopped` arrives within about 5 s (or `media.active` is empty), and Cartridge's card returns to idle and a replacing launch starts the new game.
 
+Observed 2026-12-16: **partial; still unverified**. The owner used Return to menu in Cartridge and saw the MiSTer's menu. Some minutes later `media.active` returned `null`, `media` returned an empty `active` list, and the history entry had an `endedAt`. To finish: watch a raw session for the `media.stopped` notification after `stop`, confirm the card returns to idle, and launch onto a busy device with replace.
+
 ## `Z-HISTORY-PATH`: history paths match indexed paths
 
 Claim: `media.history.mediaPath` and `media.active.mediaPath` equal the path the index reports.
@@ -69,6 +85,8 @@ Claim: `media.history.mediaPath` and `media.active.mediaPath` equal the path the
 2. Compare each `mediaPath` with the `path` of the same game from `media.search`.
 
 Expected: byte-for-byte equal. In Cartridge the game appears under **Recently played** with the right title, and its device card shows it as now playing. If the paths differ, recently played will be empty or wrong.
+
+Observed 2026-12-16: **partial; still unverified**. The three entries `media.history` returned each had a `mediaPath` byte-for-byte equal to the `path` of a row from `media.search` (one arcade `.mra`, two files inside `.zip` archives). History entries carry `systemId` (flat, unlike search rows) and their own `relativePath`. To finish: read `media.active` while a game is running and compare its `mediaPath`, and look at Recently played in Cartridge.
 
 ## `Z-INDEXING`: indexing completion
 
@@ -79,6 +97,8 @@ Claim: `media.indexing` signals completion in a detectable way (a notification w
 
 Expected: `media.indexing` notifications arrive while it runs, and a final one has `indexing: false`. Cartridge then syncs that device by itself, and new games appear without pressing Sync now.
 
+Not run on 2026-12-16.
+
 ## `Z-IMAGE`: media.image inline
 
 Claim: `media.image` with inline delivery returns base64 data and a `contentType`, and returns an error or an empty result when the game has no art.
@@ -87,6 +107,8 @@ Claim: `media.image` with inline delivery returns base64 data and a `contentType
 2. Repeat for a game without art.
 
 Expected: the first returns base64 data and a `contentType` such as `image/png`, and Cartridge shows it as the cover. The second returns an error or empty data, and Cartridge falls back to libretro-thumbnails (`ART_ONLINE=1`) or a generated tile.
+
+Observed 2026-12-16: **verified**. For a game with art, `media.image` inline returned base64 `data` with `contentType` `image/jpeg` (also `delivery`, `extension` and `typeTag`). For a game without art it returned an error: code `1`, message `no image found for media: ...`, `data.category` `not_found`. Not covered: nobody checked that Cartridge showed that image as the cover.
 
 ## `Z-ENC-ERROR`: encryption-required rejection
 
@@ -99,6 +121,8 @@ Claim: when Core requires encryption, it rejects plaintext requests with error c
 
 Expected: an error response with code `-32002`; the card shows the state **Needs pairing** with the message "Office needs pairing: Zaparoo's encryption is on and Cartridge can't pair yet. Turn encryption off in Zaparoo's config (see the README).", and goes back online after step 4.
 
+Not run on 2026-12-16.
+
 ## `L-THUMB-URL`: libretro-thumbnails URL rule
 
 Claim: art lives at `https://thumbnails.libretro.com/<Playlist Name>/Named_Boxarts/<Name>.png`, where `<Name>` is the ROM file name without its extension, with `` & * / : ` < > ? \ | " `` replaced by `_`.
@@ -108,3 +132,5 @@ Claim: art lives at `https://thumbnails.libretro.com/<Playlist Name>/Named_Boxar
 3. Run Cartridge with `ART_ONLINE=1` and look at those games' covers.
 
 Expected: `200 image/png` for files the repository has, and the same covers appear in Cartridge. A file name whose reserved characters were replaced with `_` resolves; if it doesn't, the replacement rule in `src/cartridge/art.py` is wrong. A miss is a generated tile, not an error.
+
+Not run on 2026-12-16.

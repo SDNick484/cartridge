@@ -59,7 +59,8 @@ Outside `src/`: `tests/helpers.py` (shared test helpers), `tests/e2e/` (Playwrig
 
 ## Status
 
-v1 is complete and verified against the simulator only; `HARDWARE_VALIDATION.md` is the checklist for real MiSTers.
+v1 is complete and tested against the simulator. One hardware run (2026-12-16, one MiSTer) verified `Z-LEGACY`, `Z-ENDPOINT` and
+`Z-IMAGE`; the other assumptions are unverified. `HARDWARE_VALIDATION.md` is the checklist and holds each run's observations.
 
 ## Verification gate
 
