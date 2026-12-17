@@ -734,3 +734,106 @@ def test_system_icons_load_beside_the_names(ribbon_server: str, open_page: OpenP
     assert state["ok"] and state["w"] > 0 and state["alt"] == ""
     expect(card.locator(".card-name")).to_have_text("NES")
     no_console_problems(page)
+
+
+def narrowing(page: Page, played: str | None = None) -> Locator:
+    """The Favorites only checkbox, or (with `played`: "", "yes" or "no") one button of the played control."""
+    if played is None:
+        return page.locator("#filters #fav-only")
+    return page.locator(f'#filters #played-wrap [data-played="{played}"]')
+
+
+def test_favorites_only_and_played_filters_narrow_a_system_and_stay_set(
+    ribbon_server: str, open_page: OpenPage
+) -> None:
+    page = open_page(ribbon_server + "/?tv=1", 1920, 1080)
+    expect(tiles(page).first).to_be_visible()
+    page.wait_for_load_state("networkidle")
+    chip(page, "system:SNES").click()
+    expect(tiles(page)).to_have_count(3)  # Super Metroid (two versions, one tile), Donkey Kong Country, Facade
+    for title in ("Super Metroid", "Donkey Kong Country"):
+        open_game(page, title)
+        page.locator("#star").click()
+        expect(page.locator("#star")).to_have_attribute("aria-pressed", "true")
+        page.keyboard.press("Escape")
+    expect(page.locator("#game-sheet")).to_be_hidden()
+
+    # Favorites only: just the starred games. Not played: the played one (Super Metroid) is gone.
+    narrowing(page).check()
+    expect(tiles(page)).to_have_count(2)
+    narrowing(page, "no").click()
+    expect(narrowing(page, "no")).to_have_attribute("aria-pressed", "true")
+    expect(narrowing(page, "")).to_have_attribute("aria-pressed", "false")
+    expect(tiles(page)).to_have_count(1)
+    expect(tiles(page).first).to_contain_text("Donkey Kong Country")
+    narrowing(page, "yes").click()
+    expect(tiles(page)).to_have_count(1)
+    expect(tiles(page).first).to_contain_text("Super Metroid")
+    narrowing(page, "no").click()
+    expect(tiles(page).first).to_contain_text("Donkey Kong Country")
+
+    # Surprise me sends what the grid sends, so the pick is the one game left.
+    for _ in range(2):
+        with page.expect_response(
+            lambda r: (
+                "/api/games/random" in r.url and "played=no" in r.url and "favorites=1" in r.url and r.status == 200
+            )
+        ):
+            page.locator("#surprise").click()
+        expect(page.locator("#sheet-title")).to_have_text("Donkey Kong Country")
+        page.keyboard.press("Escape")
+
+    # Both filters stay set when the system changes; an empty result says why.
+    chip(page, "system:Genesis").click()
+    expect(narrowing(page)).to_be_checked()
+    expect(narrowing(page, "no")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#empty")).to_contain_text("No unplayed favorites on this system.")
+    expect(tiles(page)).to_have_count(0)
+    narrowing(page, "").click()
+    expect(page.locator("#empty")).to_contain_text("No favorites on this system yet. Star a game from its sheet.")
+    narrowing(page, "no").click()
+    narrowing(page).uncheck()
+    expect(tiles(page)).to_have_count(1)
+    expect(tiles(page).first).to_contain_text("Gunstar Heroes")  # Sonic was played
+    narrowing(page, "yes").click()
+    expect(tiles(page)).to_have_count(1)
+    expect(tiles(page).first).to_contain_text("Sonic the Hedgehog")
+    chip(page, "others").click()
+    expect(narrowing(page)).to_be_hidden()  # a list of systems: nothing to narrow
+    expect(narrowing(page, "yes")).to_be_hidden()
+    page.locator(".system-card").first.click()  # NES: Contra was played, but it is on Office only
+    expect(narrowing(page, "yes")).to_have_attribute("aria-pressed", "true")
+    expect(tiles(page)).to_have_count(1)
+    pick_device(page, "Family Room")  # narrows to what Family Room has: Family Only Quest, never played
+    expect(page.locator("#empty")).to_have_text(re.compile("Nothing played here yet."))
+    expect(tiles(page)).to_have_count(0)
+    narrowing(page, "no").click()
+    expect(tiles(page)).to_have_count(1)  # Family Only Quest
+
+    # Favorites hides its own checkbox, Recently played hides both, and the others keep their state.
+    chip(page, "favorites").click()
+    expect(narrowing(page)).to_be_hidden()
+    expect(narrowing(page, "no")).to_be_visible()
+    chip(page, "recent").click()
+    expect(narrowing(page)).to_be_hidden()
+    expect(narrowing(page, "no")).to_be_hidden()
+    expect(tiles(page).first).to_be_visible()  # not narrowed there
+    chip(page, "recent").click()  # released: back to the home grid, filters as they were
+    expect(narrowing(page, "no")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#continue")).to_be_hidden()  # a filter is on
+
+    # A D-pad reaches the controls: arrows down from the ribbon, then along the row; Enter picks.
+    chip(page, "all").focus()
+    for _ in range(3):
+        if page.evaluate("document.activeElement.closest('#filters') !== null"):
+            break
+        page.keyboard.press("ArrowDown")
+    assert page.evaluate("document.activeElement.closest('#filters') !== null")
+    narrowing(page, "").focus()
+    page.keyboard.press("ArrowRight")
+    expect(narrowing(page, "yes")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(narrowing(page, "yes")).to_have_attribute("aria-pressed", "true")
+    narrowing(page, "").click()
+    expect(page.locator("#continue")).to_be_visible()  # no filter, no search: the home grid again
+    no_console_problems(page)

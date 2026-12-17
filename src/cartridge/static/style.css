@@ -279,6 +279,42 @@ main {
   accent-color: var(--accent);
 }
 
+/* The narrowing controls (#filters): one wrapping row; a control added later is one more child. */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 20px;
+}
+
+.seg {
+  display: inline-flex;
+  margin-top: 4px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.seg-btn {
+  font: inherit;
+  cursor: pointer;
+  min-height: 40px;
+  padding: 6px 14px;
+  border: 0;
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.seg-btn + .seg-btn {
+  border-left: 1px solid var(--line);
+}
+
+.seg-btn[aria-pressed="true"] {
+  background: var(--accent-2);
+  color: #0d0f1a;
+  font-weight: 600;
+}
+
 .others h2, .view-head h2 {
   margin: 0;
   font-size: 1.2rem;

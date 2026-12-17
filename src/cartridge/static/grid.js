@@ -19,6 +19,14 @@ let fromOthers = false; // a system:<id> view that was opened from the Others pa
 let systems = []; // /api/systems: the pinned ones first, in ribbon order
 let query = "";
 let onlyDevice = true;
+// The narrowing controls in #filters (the device toggle, Favorites only, Played). Kept while moving between views;
+// `setNarrowing` is the one place their state is written and drawn, and `narrowingParams` the one that sends it.
+// A control that would say nothing on a view (Favorites only on Favorites, either on Recently played) is hidden.
+const narrow = { favorites: false, played: "" }; // played: "" (all) | "yes" | "no"
+const SHOWN = {
+  favorites: () => !["favorites", "recent", "others"].includes(view),
+  played: () => !["recent", "others"].includes(view),
+};
 let count = 0;
 let total = null;
 let loading = false;
@@ -34,6 +42,11 @@ export function initGrid(elements, { isRemote, hasSynced, open }) {
   ui.onlyBox.addEventListener("change", () => {
     onlyDevice = ui.onlyBox.checked;
     reload();
+  });
+  ui.favBox.addEventListener("change", () => setNarrowing({ favorites: ui.favBox.checked }));
+  ui.playedWrap.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-played]");
+    if (button && button.dataset.played !== narrow.played) setNarrowing({ played: button.dataset.played });
   });
   ui.surprise.addEventListener("click", surprise);
   ui.back.addEventListener("click", backToOthers);
@@ -54,7 +67,9 @@ export function initGrid(elements, { isRemote, hasSynced, open }) {
     reload();
   });
   bus.addEventListener("devices-changed", renderToggle);
-  bus.addEventListener("favorite-changed", () => view === "favorites" && refresh());
+  bus.addEventListener("favorite-changed", () => {
+    if (view === "favorites" || narrowing().favorites) refresh();
+  });
   bus.addEventListener("cover-changed", (event) => showCover(event.detail));
   renderToggle();
 }
@@ -172,6 +187,34 @@ function renderOthersChrome() {
   if (system) ui.title.textContent = system.name;
 }
 
+/** What narrows the grid right now: the controls that are showing and set. */
+function narrowing() {
+  return {
+    favorites: SHOWN.favorites() && narrow.favorites,
+    played: SHOWN.played() ? narrow.played : "",
+  };
+}
+
+/** Writes a change to the narrowing state (if any), draws the controls for the current view and reloads on a change. */
+function setNarrowing(patch = {}) {
+  const changed = Object.keys(patch).length > 0;
+  Object.assign(narrow, patch);
+  ui.favWrap.hidden = !SHOWN.favorites();
+  ui.favBox.checked = narrow.favorites;
+  ui.playedWrap.hidden = !SHOWN.played();
+  for (const button of ui.playedWrap.querySelectorAll("[data-played]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.played === narrow.played));
+  }
+  if (changed) reload();
+}
+
+/** Adds the narrowing controls' parameters to a list or pick request. */
+function narrowingParams(params) {
+  const { favorites, played } = narrowing();
+  if (favorites) params.set("favorites", "1");
+  if (played) params.set("played", played);
+}
+
 function renderToggle() {
   const device = getSelected();
   ui.onlyWrap.hidden = !device;
@@ -191,13 +234,17 @@ export function reload() {
   clear(ui.grid);
   clear(ui.empty);
   ui.empty.hidden = true;
-  emit("grid-reloaded", { plain: view === "all" && !query }); // the home view: the Continue playing row shows
+  const { favorites, played } = narrowing();
+  // The home view: the Continue playing row shows, unless a filter or a search is on.
+  emit("grid-reloaded", { plain: view === "all" && !query && !favorites && !played });
+  setNarrowing();
   renderOthersChrome();
   loadMore();
 }
 
 /**
- * The filter the list and the random pick share: the view's system or favorites, the search, the device.
+ * The filter the list and the random pick share: the view's system or favorites, the search, the device, and the
+ * narrowing controls.
  * The home grid (all games, no search) lists only the ribbon's systems; every other view covers the library.
  */
 function filterParams() {
@@ -211,6 +258,7 @@ function filterParams() {
     params.set("device", device.name);
     params.set("only_device", onlyDevice ? "1" : "0");
   }
+  narrowingParams(params);
   return params;
 }
 
@@ -438,11 +486,29 @@ function showEmpty() {
     );
     return;
   }
+  const narrowed = narrowingHint();
+  if (narrowed) return showMessage("No games match", narrowed);
   const hint = {
     favorites: "Star a game in its sheet to see it here.",
     recent: "Games you launch will show up here.",
   }[view];
   showMessage("No games match", hint ?? "Try another search, pick another chip, or turn off the device filter.");
+}
+
+/** Why a narrowed list is empty and what to do about it; null when no narrowing control is set. */
+function narrowingHint() {
+  const { favorites, played } = narrowing();
+  const here = view.startsWith("system:") ? "on this system" : "here";
+  if (favorites && played === "yes") {
+    return `No favorites ${here} have been played yet. Choose All or Not played to see them.`;
+  }
+  if (favorites && played === "no") {
+    return `No unplayed favorites ${here}. Every starred game has been played, or none is starred yet.`;
+  }
+  if (favorites) return `No favorites ${here} yet. Star a game from its sheet.`;
+  if (played === "yes") return "Nothing played here yet.";
+  if (played === "no") return "Everything here has been played. Choose All to see it.";
+  return null;
 }
 
 function syncButton(device, many) {

@@ -154,6 +154,16 @@ def _int(request: Request, name: str, default: int, low: int, high: int | None) 
     return value
 
 
+def _played(request: Request) -> bool | None:
+    """The played filter: ``yes`` (played), ``no`` (never played), or None when it is left out."""
+    raw = request.query_params.get("played")
+    if raw is None:
+        return None
+    if raw in ("yes", "no"):
+        return raw == "yes"
+    raise _bad("played must be yes or no.")
+
+
 def _game_filter(request: Request) -> tuple[GameFilter, str | None]:
     """The filter the game list and the random pick share, and the device they name (if any).
 
@@ -168,6 +178,7 @@ def _game_filter(request: Request) -> tuple[GameFilter, str | None]:
         q=params.get("q") or None,
         present_on=device if only_device else None,
         favorites=_flag(request, "favorites", False),
+        played=_played(request),
         include_unavailable=_flag(request, "show_unavailable", False),
         pinned=_flag(request, "pinned", False),
     ), device

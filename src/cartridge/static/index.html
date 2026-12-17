@@ -21,10 +21,21 @@
 <main>
   <div id="conn" class="banner" role="status" hidden>Live updates paused; reconnecting&hellip;</div>
   <nav id="chips" class="chips" aria-label="Filters"></nav>
-  <label id="only-wrap" class="only" hidden>
-    <input id="only-device" type="checkbox" checked>
-    <span id="only-text">Only games for this device</span>
-  </label>
+  <div id="filters" class="filters" role="group" aria-label="Narrow the grid">
+    <label id="only-wrap" class="only" hidden>
+      <input id="only-device" type="checkbox" checked>
+      <span id="only-text">Only games for this device</span>
+    </label>
+    <label id="fav-wrap" class="only">
+      <input id="fav-only" type="checkbox">
+      <span>Favorites only</span>
+    </label>
+    <div id="played-wrap" class="seg" role="group" aria-label="Played">
+      <button type="button" class="seg-btn" data-played="" aria-pressed="true">All</button>
+      <button type="button" class="seg-btn" data-played="yes" aria-pressed="false">Played</button>
+      <button type="button" class="seg-btn" data-played="no" aria-pressed="false">Not played</button>
+    </div>
+  </div>
   <section id="continue" class="continue" aria-labelledby="continue-heading" hidden>
     <h2 id="continue-heading">Continue playing</h2>
     <div id="continue-row" class="row"></div>

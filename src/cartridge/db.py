@@ -164,6 +164,7 @@ class GameFilter:
     q: str | None = None
     present_on: str | None = None  # only games present on this device
     favorites: bool = False
+    played: bool | None = None  # True: only played tiles (a session on any device); False: only the never played
     include_unavailable: bool = False
     launchable: bool = False  # with present_on: also only systems whose core the device has (the pick sets it)
     pinned: bool = False  # only the ribbon's systems (the catalog fills ``ribbon``; no ribbon means every system)
@@ -599,6 +600,7 @@ class Database:
             else None,
             (_present_anywhere("m"), ()) if f.present_on is None and not f.include_unavailable else None,
             ("m.id IN (SELECT game_id FROM favorites)", ()) if f.favorites else None,
+            (played_group("m") if f.played else f"NOT ({played_group('m')})", ()) if f.played is not None else None,
             (f"lower(m.system_id) IN ({_marks(len(f.ribbon))})", f.ribbon) if f.pinned and f.ribbon else None,
         ]
         where = [x for x in filters if x is not None]
