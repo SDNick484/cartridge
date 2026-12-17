@@ -10,7 +10,7 @@ import uuid
 from collections.abc import Callable
 
 import pytest
-from playwright.sync_api import Locator, Page, Route, expect
+from playwright.sync_api import Locator, Page, Request, Route, expect
 
 from cartridge.sim.fake_zaparoo import tiny_png
 
@@ -923,4 +923,122 @@ def test_metadata_chips_with_a_d_pad(arcade_server: str, open_page: OpenPage) ->
     expect(facet(page, "board", "cps1")).to_have_attribute("aria-pressed", "true")
     expect(tiles(page)).to_have_count(2)
     expect(facet(page, "board", "cps1")).to_be_focused()  # the redrawn row keeps focus on the same chip
+    no_console_problems(page)
+
+
+def paste(page: Page, image: bytes | None = None, text: str | None = None) -> None:
+    """A paste event at the focused element, carrying a PNG file, plain text, or both."""
+    page.evaluate(
+        """([png, text]) => {
+          const data = new DataTransfer();
+          if (png) data.items.add(new File([new Uint8Array(png)], "pasted.png", {type: "image/png"}));
+          if (text) data.setData("text/plain", text);
+          (document.activeElement || document.body).dispatchEvent(
+            new ClipboardEvent("paste", {clipboardData: data, bubbles: true, cancelable: true}));
+        }""",
+        [list(image) if image else None, text],
+    )
+
+
+def record_requests(page: Page) -> tuple[list[str], list[str]]:
+    """The URLs of every PUT (cover uploads) and every request, as the page makes them."""
+    puts: list[str] = []
+    urls: list[str] = []
+
+    def note(request: Request) -> None:
+        urls.append(request.url)
+        if request.method == "PUT":
+            puts.append(request.url)
+
+    page.on("request", note)
+    return puts, urls
+
+
+def test_paste_an_image_as_the_cover(fresh_server: str, open_page: OpenPage) -> None:
+    page = open_page(fresh_server)
+    tile_img = page.locator(".tile", has_text="Sonic the Hedgehog").first.locator("img")
+    expect(tile_img).to_have_attribute("src", re.compile(r"^/art/[a-z2-7]{16}$"))
+    open_game(page, "Sonic the Hedgehog")
+    expect(page.locator("#cover-paste")).to_be_visible()  # 127.0.0.1 is a secure context, so the button is offered
+    expect(page.locator("#cover-paste-hint")).to_be_hidden()
+    puts, _ = record_requests(page)
+
+    paste(page, image=tiny_png(8, 8))
+    sheet_art = page.locator("#sheet-art")
+    uploaded = re.compile(r"^/art/[a-z2-7]{16}\?v=[0-9a-f]{8}$")
+    expect(sheet_art).to_have_attribute("src", uploaded)
+    expect(tile_img).to_have_attribute("src", sheet_art.get_attribute("src") or "")
+    page.wait_for_function("() => document.getElementById('sheet-art').naturalWidth === 8")
+    expect(page.locator("#sheet-error")).to_be_hidden()
+    assert len(puts) == 1
+    no_console_problems(page)
+
+
+def test_paste_text_only_says_so_and_uploads_nothing(fresh_server: str, open_page: OpenPage) -> None:
+    page = open_page(fresh_server)
+    open_game(page, "Sonic the Hedgehog")
+    sheet_art = page.locator("#sheet-art")
+    before = sheet_art.get_attribute("src")
+    puts, urls = record_requests(page)
+
+    paste(page, text="https://example.com/cover.png")
+    expect(page.locator("#sheet-error")).to_have_text("Copy the image itself, not its address, then paste.")
+    expect(sheet_art).to_have_attribute("src", before or "")
+    page.wait_for_timeout(300)
+    assert puts == []
+    assert not any("example.com" in url for url in urls)  # the address on the clipboard is never fetched
+    no_console_problems(page)
+
+
+def test_paste_does_nothing_with_the_sheet_closed_or_in_tv_mode(fresh_server: str, open_page: OpenPage) -> None:
+    page = open_page(fresh_server)
+    open_game(page, "Sonic the Hedgehog")
+    puts, _ = record_requests(page)
+    page.keyboard.press("Escape")
+    expect(page.locator("#game-sheet")).to_be_hidden()
+    paste(page, image=tiny_png(8, 8))
+    page.wait_for_timeout(300)
+    assert puts == []
+
+    pick_device(page, "Family Room")
+    page.locator("#tv-toggle").click()
+    open_game(page, "Sonic the Hedgehog")
+    expect(page.locator("#sheet-cover")).to_be_hidden()
+    paste(page, image=tiny_png(8, 8))
+    page.wait_for_timeout(300)
+    assert puts == []
+    no_console_problems(page)
+
+
+def test_a_second_paste_while_one_uploads_is_refused(fresh_server: str, open_page: OpenPage) -> None:
+    page = open_page(fresh_server)
+    open_game(page, "Sonic the Hedgehog")
+    held: list[Route] = []
+
+    def hold_puts(route: Route) -> None:
+        if route.request.method == "PUT":
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route(re.compile(r"/api/games/[a-z2-7]{16}/art$"), hold_puts)
+    paste(page, image=tiny_png(8, 8))
+    page.wait_for_function("() => !document.getElementById('cover-status').hidden")
+    paste(page, image=tiny_png(8, 8))
+    expect(page.locator("#sheet-error")).to_have_text("A cover is already uploading; wait for it to finish.")
+    assert len(held) == 1
+    held[0].continue_()
+    expect(page.locator("#sheet-art")).to_have_attribute("src", re.compile(r"\?v=[0-9a-f]{8}$"))
+    no_console_problems(page)
+
+
+def test_paste_cover_is_absent_without_clipboard_read(fresh_server: str, open_page: OpenPage) -> None:
+    page = open_page(
+        fresh_server,
+        init_script="Object.defineProperty(navigator.clipboard, 'read', {value: undefined});",
+    )
+    open_game(page, "Sonic the Hedgehog")
+    expect(page.locator("#cover-paste")).to_be_hidden()
+    expect(page.locator("#cover-paste-hint")).to_be_visible()
+    expect(page.locator("#cover-paste-hint")).to_contain_text("pasted with the keyboard")
     no_console_problems(page)

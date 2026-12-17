@@ -33,7 +33,7 @@ Zaparoo Core, shows it as a cover-art grid, and launches games on a chosen devic
 - `web/`: `common.py` (shared routes and helpers), `dto.py` (the TypedDict DTOs), `lan.py`, `remote.py`.
 - `sim/`: `fake_zaparoo.py`, `harness.py`, `fixtures/*.json` (hardware-free simulator).
 - `sim/hook_receiver.py`: a local pre-launch hook receiver for `cartridge simulate --pre-launch-hook`.
-- `static/`: browser UI (plain ES modules, no build step; `dom.js` DOM helpers, `sheet.js` launch sheet, `stats.js` the Stats sheet, `continue.js` the Continue playing row) and the bundled font.
+- `static/`: browser UI (plain ES modules, no build step; `dom.js` DOM helpers, `clipboard.js` pasted and clipboard images, `sheet.js` launch sheet, `stats.js` the Stats sheet, `continue.js` the Continue playing row) and the bundled font.
 - `logsafe.py`, `tasks.py`, `ratelimit.py`, `feedback.py`: synced from mcp-server-shared, never edited
   (`feedback.py` is carried unregistered: nothing uses it).
 
