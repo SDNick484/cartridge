@@ -444,3 +444,41 @@ def test_pinned_combines_with_the_other_filters_and_the_pick_honors_it(db: Datab
     assert titles(db, pinned=True, ribbon=ribbon, include_unavailable=True) == ["Alpha", "Missing", "Omega"]
     assert picks(db, GameFilter(pinned=True, ribbon=ribbon)) == {"a", "o"}
     assert picks(db, GameFilter(ribbon=ribbon)) == {"a", "o", "g"}
+
+
+def test_an_upload_row_is_never_replaced_by_an_automatic_write(db: Database) -> None:
+    add(db, "g1", "Alpha")
+    assert db.set_art("g1", "zaparoo", "ab/g1.png", "image/png", "found", T0, None)
+    db.set_upload("g1", "ab/g1.webp", "image/webp", T1)
+    upload = db.art("g1")
+    assert upload is not None and (upload.source, upload.file, upload.status) == ("upload", "ab/g1.webp", "found")
+    assert not db.set_art("g1", "libretro", "ab/g1.png", "image/png", "found", T2, None)
+    assert not db.set_art("g1", "none", None, None, "none", T2, T2)
+    assert db.art("g1") == upload
+    assert db.delete_upload("g1") == upload and db.art("g1") is None
+    assert db.delete_upload("g1") is None
+    assert db.set_art("g1", "zaparoo", "ab/g1.png", "image/png", "found", T2, None)  # automatic again
+    assert db.delete_upload("g1") is None  # never deletes an automatic row
+
+
+def test_group_uploads_come_primary_first_then_in_the_sheets_order(db: Database) -> None:
+    for gid in ("p", "b", "c", "solo"):
+        add(db, gid, "Same Game")
+    db.set_grouping([("grp", "USA", 0, "p"), ("grp", "Japan", 2, "b"), ("grp", "Europe", 1, "c")])
+    db.set_upload("b", "b.png", "image/png", T0)
+    db.set_upload("c", "c.png", "image/png", T0)
+    db.set_upload("solo", "solo.png", "image/png", T0)
+    assert [(k, a.game_id) for k, a in db.group_uploads(["grp"])] == [("grp", "c"), ("grp", "b")]
+    cover = db.cover_upload("p")
+    assert cover is not None and cover.game_id == "c"  # the first offered member's, in the sheet's order
+    db.set_upload("p", "p.png", "image/png", T1)
+    assert [a.game_id for _, a in db.group_uploads(["grp", "solo"])] == ["p", "c", "b", "solo"]
+    for gid in ("p", "b", "c", "solo"):  # its own always wins
+        own = db.cover_upload(gid)
+        assert own is not None and own.game_id == gid
+    assert db.cover_upload("missing") is None
+    first, again = db.art("p"), db.art("p")
+    assert first is not None and again is not None and first.version == again.version
+    db.set_upload("p", "p.png", "image/png", T2)
+    later = db.art("p")
+    assert later is not None and later.version != first.version and len(later.version) == 8

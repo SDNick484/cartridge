@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from cartridge.core import Core
+from cartridge.sim.fake_zaparoo import tiny_png
 from cartridge.sim.harness import Simulation
 from cartridge.web.lan import LAN_WRITE_ROUTES, build_lan_app
 from cartridge.web.remote import build_remote_app
@@ -219,6 +220,21 @@ async def test_no_response_leaks_a_path_or_host(core: Core, sim: Simulation) -> 
             r = record(f"lan {method} {url}", await lan.request(method, url, content=b"{}", headers=W))
             assert r.status_code == status, url
         await wait_for(lambda: not core.catalog.sync_running("office"))
+        # an uploaded cover (spec 8.4): the upload's answer, both apps' DTOs while it shows, a refusal, the removal
+        image = {"Content-Type": "image/png", "X-Cartridge": "1"}
+        cover_url = f"/api/games/{METROID}/art"
+        up = record("lan cover", await lan.put(cover_url, content=tiny_png(), headers=image))
+        assert up.status_code == 200 and up.json()["variants"][0]["uploaded_cover"] is True
+        assert ("PUT", "/api/games/{id}/art") in LAN_WRITE_ROUTES
+        for label, client in (("lan", lan), ("remote", remote)):
+            record(f"{label} game with cover", await client.get(f"/api/games/{METROID}"))
+            record(f"{label} games with cover", await client.get("/api/games?show_unavailable=1&limit=500"))
+        refused = record("lan cover refused", await lan.put(cover_url, content=b"GIF89a", headers=image))
+        assert refused.status_code == 415
+        down = record("lan cover removed", await lan.request("DELETE", cover_url, content=b"{}", headers=W))
+        assert down.status_code == 200 and ("DELETE", "/api/games/{id}/art") in LAN_WRITE_ROUTES
+        missing = record("lan no cover", await lan.request("DELETE", cover_url, content=b"{}", headers=W))
+        assert missing.status_code == 404
         menu = record("lan menu", await lan.post("/api/devices/family-room/menu", content=b"{}", headers=W))
         assert menu.status_code == 200
         await wait_for(lambda: core.registry.status("family-room").now_playing is None)
@@ -261,6 +277,9 @@ async def test_no_response_leaks_a_path_or_host(core: Core, sim: Simulation) -> 
     assert any(p["sessions"] > 0 and p["recent"] for p in plays)  # the walk covered real play history, on both apps
     assert {lbl.split()[0] for lbl, body in bodies if lbl.endswith(" game 200") and "play" in body} == {"lan", "remote"}
     assert leaks(bodies, needles) == []
+    data_dir = str(core.settings.data_dir)
+    assert leaks(bodies, [data_dir, str(core.art.uploads_dir), "uploads/", f"{METROID}.png"]) == []
+    assert any("art_url" in body for _, body in bodies if isinstance(body, dict))
     # a variant label is part of a file name: never a folder of any synced path
     folders = {
         seg for (rel,) in core.db._conn.execute("SELECT rel_path FROM device_media") for seg in rel.split("/")[:-1]

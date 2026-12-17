@@ -361,6 +361,7 @@ history(device, started_at, game_id NULL, system_id, media_name, play_time,
 launches(id PK, device, game_id, requested_at, outcome, detail)   -- Cartridge's own log
 art(game_id PK, source, rank, file, content_type, etag, status, fetched_at, retry_after)
                                                 -- source: share|zaparoo|libretro|none (§8.1)
+                                                -- or upload (§8.4): file relative to uploads/
 sync_runs(id PK, device, started_at, finished_at, status, seen, added, missing, error)
 ```
 
@@ -555,10 +556,14 @@ calls `stop`. The UI always confirms first.
 **Cache and serving.**
 - Cache directory: `/var/lib/cartridge/art/<aa>/<game_id>.<ext>`.
 - Serve path: `/art/<game_id>`, keyed only by the validated id.
-- API DTOs carry `art_url: "/art/<game_id>?v=<etag8>"`. The server uses `v` only as a cache
-  key and always serves the current bytes, with an `ETag` and
-  `Cache-Control: public, max-age=31536000, immutable`. An upgraded image (§8.1) gets a new
-  URL, so the grid shows it on the next load instead of waiting out a browser cache.
+- API DTOs carry `art_url` on each game (its primary's) and each variant: `/art/<game_id>`,
+  plus `?v=<version>` while the art is an uploaded cover (§8.4). The server uses `v` only as a
+  cache key and always serves the current bytes, with an `ETag`. Automatic art is served with
+  `Cache-Control: public, max-age=604800` (a recorded miss for an hour, a transient
+  placeholder `no-cache`). An uploaded cover gets the long cache only at the URL whose `v`
+  names it; at any other URL, plain `/art/<game_id>` above all, it is `no-cache`, so removing
+  it never leaves it stuck in a browser. A new upload is a new URL, so the grid shows it at
+  once instead of waiting out a browser cache.
 
 **Fetching is lazy.** Art is fetched on first request, plus a background prefetch after a
 sync, at concurrency 2.
@@ -654,6 +659,61 @@ sync, at concurrency 2.
     images.
   - No downloaded or scraped artwork is committed.
 
+### 8.4 Uploaded covers
+
+- **What.** On the LAN app, a person can replace a game's cover with an image of their own
+  from the launch sheet (§10), and go back to the automatic cover later. There is no
+  fetching a cover from a URL (that would be a request to an address the browser chose),
+  no cropping or resizing, no bulk upload, and nothing is written back to a device or the
+  share.
+- **Routes** (LAN only, in `WRITE_SPECS`, §9.5): `PUT /api/games/{id}/art` stores a cover for
+  that game id (the version selected in the sheet), and `DELETE /api/games/{id}/art` removes
+  it. Both answer with the group's game DTO, so the sheet and the tile take the new
+  `art_url` without a reload.
+- **The body is the image itself**, `Content-Type` `image/png`, `image/jpeg` or `image/webp`;
+  no multipart form. Checks, in this order, each with its own error:
+
+  | # | Check | Failure → HTTP, `code` |
+  |---|---|---|
+  | 1 | Guards (§9.5), with an `image/*` type on this route | 403 `bad_request` |
+  | 2 | `id` matches the id pattern and is a known game | 404 `unknown_game` |
+  | 3 | The declared type is PNG, JPEG or WebP (so never SVG or GIF) | 415 `unsupported_type` |
+  | 4 | `Content-Length`, when present, is at most `MAX_BYTES` (5 MB) | 413 `too_large` |
+  | 5 | Upload rate limit (§9.6), taken before any of the body is read | 429 `rate_limited` (+ `Retry-After`) |
+  | 6 | The body, read in chunks, is dropped as soon as it passes `MAX_BYTES` | 413 `too_large` |
+  | 7 | The first bytes are the declared type's signature (`\x89PNG\r\n\x1a\n`, `\xff\xd8\xff`, or `RIFF....WEBP`) | 415 `unsupported_type` |
+
+  The bytes are stored as received: no decoding. A storage failure is 507 `not_stored`, logged
+  with the exception's class only. No file name from the browser is used anywhere: the
+  stored name is `<aa>/<game_id>.<ext>`, from the id and the checked type.
+- **Uploads are user data, not cache.** They live in `DATA_DIR/uploads/`, beside `art/` and
+  never inside it, so clearing the cache or leaving it out of a backup (the release
+  snapshot, §14) never loses one. The folder is created on the first upload, like the
+  cache. The `art` row has `source = upload` and a path relative to `uploads/` that never
+  leaves `art.py`; the row replaces the game's automatic one, whose cache file is deleted.
+- **An uploaded cover wins and stays.** Resolution returns it before asking any source, and
+  before joining a resolution already in flight. Nothing automatic replaces or expires it:
+  `Database.set_art` (every automatic write) never overwrites an `upload` row, so a sync, a
+  fetch that was running when the cover arrived, `_libretro_art_upgrade_due` (it matches
+  `libretro` only) and the miss retry (it matches `status = none` only) all leave it, and
+  prefetch skips it. If its file is missing, the row is dropped with one warning that names
+  the game id and no path, and the automatic chain takes over. A file that is there but
+  unreadable keeps its row and the automatic cover is served meanwhile.
+- **Groups (§6.2).** A member with no uploaded cover of its own shows the uploaded cover of
+  another member of its group, the primary's first, then in the sheet's order. So one
+  upload fixes the tile and every version, and a second upload on a particular version
+  overrides only that version.
+- **Removing it** deletes the file and the row; the next request resolves automatically
+  again (or shows another member's upload). Removing when the version has none of its own is
+  404 `no_upload`.
+- **DTOs.** Each variant carries `uploaded_cover: bool` (it has an uploaded cover of its own),
+  and its `art_url` gains `?v=<version>` while it shows an upload; the game's `art_url` is the
+  primary's. `<version>` is 8 hex characters from the stored file name and upload time, so a
+  new upload is always a new URL. Nothing else about the file reaches the browser.
+- **Serving.** `/art/{id}` serves an upload with its stored type, an `ETag`, the cache rule
+  in §8, and `X-Content-Type-Options: nosniff` (every response carries it, §9.8). The
+  remote app shows uploaded covers like any other and has neither route.
+
 ---
 
 ## 9. Security model
@@ -694,6 +754,10 @@ sync, at concurrency 2.
    - **Writes** require `Content-Type: application/json`, the custom header
      `X-Cartridge: 1`, and an `Origin` that is absent or matches an allowed host. Together
      these block cross-site POSTs from other pages on a phone.
+   - The one exception to "JSON" is `PUT /api/games/{id}/art` (§8.4): there the type must be
+     `image/*` instead, and the route narrows it to PNG, JPEG or WebP with a 415. Every
+     other guard applies unchanged, and no other route accepts a non-JSON body. The form
+     and text types a page can send without a preflight are refused on every route.
    - No CORS headers are ever sent.
    - **`/healthz`** answers `{"status": "ok"}` (200) or `{"status": "not_ready"}` (503), plus
      `"commit"` on both: the full 40-character SHA on the first line of the `COMMIT` file beside
@@ -708,8 +772,11 @@ sync, at concurrency 2.
    - Launch and menu share a bucket per device (§7.3).
    - Sync now: one in flight per device, and at most once a minute.
    - SSE: at most 50 concurrent clients per app.
+   - Cover uploads (§8.4): one shared bucket, burst 10, then 1 every 5 s, answering 429
+     `rate_limited` with `Retry-After` and a message that says how long to wait. Removing a
+     cover is not limited.
 7. **Logging.** Logs go to stderr through `logsafe` (IPs and MACs redacted), with no
-   request bodies. Systemd/OpenRC captures them. Every line starts with a UTC timestamp (ISO 8601, to the
+   request bodies (an uploaded cover's bytes included). Systemd/OpenRC captures them. Every line starts with a UTC timestamp (ISO 8601, to the
    second). `httpx` and `httpcore` log at WARNING unless `LOG_LEVEL=DEBUG`. A device that stays unreachable
    logs once at INFO when it goes offline and once when it is back; the retries in between log at DEBUG.
 8. **Static files.**
@@ -823,6 +890,12 @@ sync, at concurrency 2.
     the game isn't on it, or no device is selected.
   - In the remote app the sheet has no Play button. It shows "Browse only: launch from
     home".
+  - Under the art, **Change cover** opens the file picker (`accept` set to the three image
+    types) and uploads the chosen file for the selected version (§8.4), showing progress and
+    any error in the sheet; **Use automatic cover** shows only when the selected version has
+    an uploaded cover of its own. The sheet and the tile take the returned `art_url` at once.
+    Both controls are absent in the remote app (`/api/config` says `mode: remote`) and hidden
+    in TV mode, so the D-pad path to Play is unchanged (a file picker isn't a D-pad task).
 - **Surprise me.**
   - A header button picks a random game from the view on screen (system chip, search,
     Favorites, and the "only games for {device}" choice; §7.4) and opens its sheet. It never
@@ -963,6 +1036,13 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
     `gamelist.xml` mtime is newer, and to `zaparoo` after the fake device starts returning
     an image. `art_url` changes on upgrade. Rank-1 art is not refetched until
     `art-refresh`.
+  - **Uploaded covers (§8.4):** served for its id, from `uploads/`; survives a sync, the
+    libretro upgrade, the miss timer and a fetch already in flight; removal returns the
+    automatic cover; a missing file falls back with one warning; a group member inherits
+    another member's upload and its own overrides it; each refusal with its status and code,
+    the check order, the stream cut-off, the rate limit, the guards on both routes, no body
+    in the log, no browser file name used; and a browser test that uploads, sees the tile
+    change and goes back.
   - **Share reader:** matches by `relativePath`, including the `&`, `:` and non-ASCII
     fixture names. Rejects `../`, absolute paths, symlink escapes, non-regular files,
     oversize files and non-image bytes. Is off with `ART_SHARE_DIR` unset. Reports a

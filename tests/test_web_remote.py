@@ -13,6 +13,7 @@ from starlette.staticfiles import StaticFiles
 from cartridge.core import Core
 from cartridge.db import Database
 from cartridge.ids import game_id
+from cartridge.sim.fake_zaparoo import tiny_png
 from cartridge.sim.harness import Simulation
 from cartridge.web.common import SECURITY_HEADERS, read_routes
 from cartridge.web.lan import LAN_WRITE_ROUTES
@@ -211,3 +212,20 @@ async def test_a_game_carries_its_play_history_on_the_remote_app_too(remote: htt
     for method in ("POST", "PUT", "DELETE"):
         blocked = await remote.request(method, f"/api/games/{SONIC}", content=b"{}", headers=jwt_header())
         assert blocked.status_code == 405
+
+
+async def test_remote_shows_uploaded_covers_but_cannot_change_them(remote: httpx.AsyncClient, core: Core) -> None:
+    core.art.store_upload(SONIC, tiny_png() + b"mine", "image/png")  # uploaded on the LAN
+    game = (await remote.get(f"/api/games/{SONIC}", headers=jwt_header())).json()
+    assert game["art_url"].startswith(f"/art/{SONIC}?v=") and game["variants"][0]["uploaded_cover"] is True
+    art = await remote.get(game["art_url"], headers=jwt_header())
+    assert art.status_code == 200 and art.content == tiny_png() + b"mine"
+    assert art.headers["x-content-type-options"] == "nosniff"
+    headers = {**jwt_header(), "Content-Type": "image/png", "X-Cartridge": "1"}
+    for method in ("PUT", "DELETE", "POST"):
+        r = await remote.request(method, f"/api/games/{SONIC}/art", content=tiny_png(), headers=headers)
+        assert r.status_code in (404, 405), method
+    assert (await remote.put(f"/art/{SONIC}", content=tiny_png(), headers=headers)).status_code == 405
+    row = core.db.art(SONIC)
+    assert row is not None and row.source == "upload"
+    assert (core.art.uploads_dir / f"{SONIC[:2]}/{SONIC}.png").read_bytes() == tiny_png() + b"mine"

@@ -53,6 +53,8 @@ CI rehearsal), `HARDWARE_VALIDATION.md`.
   service exits) when `REMOTE_ENABLED=1` without `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD`, and `/healthz` is answered before auth.
 - Rate limits (spec 9.6): launch and menu share a per-device bucket (burst 4, 1 per 15 s); sync is once a minute with
   one in flight per device; at most 50 SSE clients per app.
+- Cover uploads (spec 8.4, 9.6) share one bucket: burst 10, then 1 per 5 s, taken before the body is read. Uploads
+  live in `DATA_DIR/uploads`, beside the art cache and never inside it; nothing automatic replaces one.
 - The LAN app refuses proxied requests, enforces the Host allow-list and the write guards, and never sends CORS headers.
 - Strict CSP, exactly `default-src 'self'; img-src 'self' data:; connect-src 'self'`: no inline script, no CDNs.
 - Log to stderr via `logsafe`; never log request bodies.

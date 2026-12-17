@@ -11,6 +11,11 @@ It changes three things: a device that says false isn't asked for ``media.image`
 a remembered miss is retried at once, from the devices only, after a sync in which an online device reports
 a cover; and libretro art is replaced by the device's once a device reports one. Each retry or replacement
 happens at most once per sync, so a device that reports a cover it can't serve isn't asked on every request.
+
+A cover someone uploaded (spec 8.4) is user data, not cache: it lives in ``uploads_dir`` beside ``art_dir``, its row
+has ``source = upload``, and it wins over every source. A game with none of its own shows another member's of its
+group (the primary's first). Nothing automatic replaces it: ``Database.set_art`` won't overwrite an upload row, the
+libretro upgrade and the miss retry never match one, and ``_store`` never touches a file an upload row names.
 """
 
 from __future__ import annotations
@@ -53,6 +58,8 @@ TOTAL_TIMEOUT = 15.0
 ACQUIRE_TIMEOUT = 5.0
 
 EXTENSIONS = {"image/webp": "webp", "image/png": "png", "image/jpeg": "jpg"}
+UPLOAD_BURST = 10  # uploaded covers: one shared bucket (spec 9.6)
+UPLOAD_PER_SECOND = 1 / 5
 
 PLAYLISTS: dict[str, str] = {
     "SNES": "Nintendo - Super Nintendo Entertainment System",
@@ -101,6 +108,17 @@ def libretro_url(system_id: str, rel_path: str) -> str | None:
     return f"{LIBRETRO_BASE}/{urllib.parse.quote(playlist)}/Named_Boxarts/{urllib.parse.quote(name)}.png"
 
 
+def sniff(data: bytes) -> str | None:
+    """The image type the first bytes say (PNG, JPEG or WebP signature), or None. Never the name or the header."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
 def _wrap(title: str, width: int = 14, max_lines: int = 5) -> list[str]:
     lines: list[str] = []
     current = ""
@@ -138,10 +156,13 @@ class ArtResult:
     etag: str
     found: bool
     transient: bool = False  # a placeholder because a source couldn't tell, with no miss recorded: revalidate it
+    upload: str | None = None  # an uploaded cover's version (``ArtRow.version``): the art_url ``v`` that names it
 
 
-def _result(body: bytes, content_type: str, found: bool, transient: bool = False) -> ArtResult:
-    return ArtResult(body, content_type, '"' + hashlib.sha256(body).hexdigest()[:16] + '"', found, transient)
+def _result(
+    body: bytes, content_type: str, found: bool, transient: bool = False, upload: str | None = None
+) -> ArtResult:
+    return ArtResult(body, content_type, '"' + hashlib.sha256(body).hexdigest()[:16] + '"', found, transient, upload)
 
 
 @dataclass(frozen=True)
@@ -170,11 +191,14 @@ class ArtCache:
         now: Callable[[], datetime] = utcnow,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = anyio.sleep,
+        uploads_dir: Path | None = None,
     ) -> None:
         self.db = db
         self.registry = registry
         self.catalog = catalog
         self.art_dir = art_dir
+        self.uploads_dir = uploads_dir if uploads_dir is not None else art_dir.with_name("uploads")
+        self.uploads = TokenBucket(capacity=UPLOAD_BURST, rate=UPLOAD_PER_SECOND, clock=clock)
         self._http = http  # the caller owns it and closes it
         self._online = online
         self._ua = f"cartridge/{version}"
@@ -192,6 +216,9 @@ class ArtCache:
         """Art for a game, or its placeholder; None for an unknown game."""
         if self.db.game(game_id) is None:
             return None
+        uploaded = self._uploaded(game_id)  # before joining a resolution: one that started earlier can't know of it
+        if uploaded is not None:
+            return uploaded
         task = self._inflight.get(game_id)
         if task is None:
             task = asyncio.create_task(self._resolve(game_id))
@@ -219,6 +246,8 @@ class ArtCache:
         await asyncio.gather(*tasks, return_exceptions=True)
 
     def _needs_fetch(self, game_id: str) -> bool:
+        if self.db.cover_upload(game_id) is not None:
+            return False  # an uploaded cover is served as it is; no source is asked
         row = self.db.art(game_id)
         if row is None:
             return True
@@ -232,6 +261,8 @@ class ArtCache:
         game = self.db.game(game_id)
         assert game is not None
         row = self.db.art(game_id)
+        if row is not None and row.source == "upload":
+            row = None  # its file couldn't be read just now: resolve automatically, and never in the cache folder
         if row is not None and row.status == "found" and row.file and row.content_type:
             if self._libretro_art_upgrade_due(game_id, row):
                 upgraded = await self._retry_from_device(game_id, game.system_id, row)
@@ -261,6 +292,59 @@ class ArtCache:
             )
             return self._placeholder(game.title, game.system_id)
         return self._placeholder(game.title, game.system_id, transient=True)
+
+    def _uploaded(self, game_id: str) -> ArtResult | None:
+        """The uploaded cover this game shows, if any. A row whose file is gone is dropped with one warning (no
+        path), and the next candidate, then the automatic chain, takes over."""
+        while (row := self.db.cover_upload(game_id)) is not None:
+            assert row.file is not None and row.content_type is not None
+            try:
+                data = (self.uploads_dir / row.file).read_bytes()
+            except FileNotFoundError:
+                log.warning("The uploaded cover for %s is missing; showing the automatic cover.", row.game_id)
+                self.db.delete_upload(row.game_id)
+                continue
+            except OSError as exc:  # unreadable but there: keep the row, serve the automatic cover for now
+                log.warning("Could not read the uploaded cover for %s: %s", row.game_id, type(exc).__name__)
+                return None
+            return _result(data, row.content_type, True, upload=row.version)
+        return None
+
+    def store_upload(self, game_id: str, data: bytes, content_type: str) -> None:
+        """Keep a cover someone uploaded (checked by the caller) as the game's own; it replaces the row it had.
+
+        The file name comes from the game id and the type alone. A previous upload under another extension is
+        removed, and so is the game's automatic cache file, which the upload row no longer names.
+        """
+        before = self.db.art(game_id)
+        rel = f"{game_id[:2]}/{game_id}.{EXTENSIONS[content_type]}"
+        path = self.uploads_dir / rel
+        tmp = path.with_name(f".{path.name}.tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_bytes(data)
+            tmp.replace(path)
+        except OSError:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+            raise
+        self.db.set_upload(game_id, rel, content_type, self._stamp())
+        if before is not None and before.file:
+            old = (self.uploads_dir if before.source == "upload" else self.art_dir) / before.file
+            if old != path:
+                with contextlib.suppress(OSError):
+                    old.unlink(missing_ok=True)
+
+    def remove_upload(self, game_id: str) -> bool:
+        """Delete a game's own uploaded cover, file and row; False when it has none. The next request resolves
+        automatically (or shows another member's upload)."""
+        row = self.db.delete_upload(game_id)
+        if row is None:
+            return False
+        if row.file:
+            with contextlib.suppress(OSError):
+                (self.uploads_dir / row.file).unlink(missing_ok=True)
+        return True
 
     def _device_reports_cover_since(self, game_id: str, since: str) -> bool:
         """An online device that has the game said ``has_cover`` in a sync that ran after ``since``.
@@ -320,8 +404,14 @@ class ArtCache:
             with contextlib.suppress(OSError):
                 tmp.unlink(missing_ok=True)
             return _result(art.data, art.content_type, True)
-        self.db.set_art(game_id, source, rel, art.content_type, "found", self._stamp(), None)
-        if before is not None and before.file and before.file != rel:  # an upgrade that changed the extension
+        if not self.db.set_art(game_id, source, rel, art.content_type, "found", self._stamp(), None):
+            # Someone uploaded a cover while this resolution ran: it stands, and this copy isn't kept.
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+            return _result(art.data, art.content_type, True)
+        # An upgrade that changed the extension. ``before`` can't be an upload (set_art just replaced it), but say so:
+        # an upload's file is never this cache's to delete.
+        if before is not None and before.source != "upload" and before.file and before.file != rel:
             with contextlib.suppress(OSError):
                 (self.art_dir / before.file).unlink(missing_ok=True)
         return _result(art.data, art.content_type, True)

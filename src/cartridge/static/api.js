@@ -43,6 +43,39 @@ export const getJSON = (path) => request("GET", path);
 export const postJSON = (path, body = {}) => request("POST", path, body);
 export const del = (path) => request("DELETE", path, {});
 
+/**
+ * PUTs a file as the request body (a cover upload, spec 8.4), reporting progress as a fraction from 0 to 1.
+ * XMLHttpRequest, not fetch: only it reports upload progress. Failures are ApiFailure, as for the rest.
+ */
+export function putImage(path, file, onProgress = () => {}) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", path);
+    xhr.setRequestHeader("Content-Type", file.type);
+    xhr.setRequestHeader("X-Cartridge", "1");
+    xhr.upload.addEventListener("progress", (event) => {
+      if (event.lengthComputable && event.total > 0) onProgress(event.loaded / event.total);
+    });
+    xhr.addEventListener("error", () => reject(new ApiFailure(0, "network", NETWORK_MESSAGE)));
+    xhr.addEventListener("load", () => {
+      let data = null;
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        data = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data);
+        return;
+      }
+      const code = data && typeof data.code === "string" ? data.code : "error";
+      const message = data && typeof data.message === "string" ? data.message : "Something went wrong; try again.";
+      reject(new ApiFailure(xhr.status, code, message, data));
+    });
+    xhr.send(file);
+  });
+}
+
 const EVENT_TYPES = ["hello", "device", "sync.started", "sync.finished"];
 const BACKOFF_START_MS = 1000;
 const BACKOFF_MAX_MS = 30000;

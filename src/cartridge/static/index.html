@@ -46,6 +46,12 @@
   </div>
   <div class="sheet-body">
     <div class="frame big"><img id="sheet-art" alt=""></div>
+    <div id="sheet-cover" class="cover-controls" hidden>
+      <button id="cover-change" class="btn" type="button">Change cover</button>
+      <button id="cover-auto" class="btn" type="button" hidden>Use automatic cover</button>
+      <input id="cover-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+      <p id="cover-status" class="muted" role="status" hidden></p>
+    </div>
     <div class="sheet-info">
       <h2 id="sheet-title"></h2>
       <p id="sheet-system" class="muted"></p>
