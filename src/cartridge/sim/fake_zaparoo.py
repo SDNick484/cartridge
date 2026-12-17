@@ -339,7 +339,9 @@ class FakeZaparoo:
         raise RpcError(f"method not found: {method}", code=-32601)
 
     def _search(self, p: dict[str, Any]) -> dict[str, Any]:
-        # ASSUMPTION Z-SEARCH-FIELDS: results carry mediaId, name, system, path (relativePath optional)
+        # ASSUMPTION Z-SEARCH-FIELDS: rows carry mediaId, name, system.id and path, and relativePath except on
+        # arcade subsystem rows (a fixture row without the key). The real shape also has titleId, zapScript,
+        # hasCover and tags.
         words = str(p.get("query") or "").lower().split()
         systems = {s.lower() for s in p.get("systems") or []}
         rows = [
@@ -362,9 +364,9 @@ class FakeZaparoo:
         more = offset + size < len(rows)
         results = []
         for m in page:
-            row = {k: m[k] for k in ("mediaId", "name", "system", "path")}
-            if self.search_relative_path:
-                row["relativePath"] = m["relativePath"]  # ASSUMPTION C-RELPATH
+            row = {k: m[k] for k in ("mediaId", "titleId", "name", "system", "path", "zapScript", "hasCover", "tags")}
+            if self.search_relative_path and "relativePath" in m:
+                row["relativePath"] = m["relativePath"]  # ASSUMPTION C-RELPATH: `<system id>/<path in the folder>`
             results.append(row)
         return {
             "results": results,
@@ -373,13 +375,15 @@ class FakeZaparoo:
 
     @staticmethod
     def _meta_of(m: dict[str, Any]) -> dict[str, Any]:
-        return {
+        meta = {
             "path": m["path"],
-            "relativePath": m["relativePath"],
             "zapScript": m["zapScript"],
             "isMissing": bool(m.get("isMissing")),
             "title": {"name": m["name"], "system": m["system"]},
         }
+        if "relativePath" in m:  # arcade subsystem rows have none, here as on a real device
+            meta["relativePath"] = m["relativePath"]
+        return meta
 
     def _meta(self, p: dict[str, Any]) -> dict[str, Any]:
         if "items" in p:

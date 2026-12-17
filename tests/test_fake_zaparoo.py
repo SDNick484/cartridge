@@ -98,6 +98,41 @@ async def test_image(sim: Simulation) -> None:
         assert (await rpc(ws, "media.image", {"mediaId": 2}))["error"]["message"] == "no image found"
 
 
+async def test_search_rows_have_the_real_shape(sim: Simulation) -> None:
+    dev = await sim.add("arcade_cabinet")
+    async with aiohttp.ClientSession() as s, connect(dev, s) as ws:
+        snes = (await rpc(ws, "media.search", {"systems": ["SNES"]}))["result"]["results"][0]
+        arcade = (await rpc(ws, "media.search", {"systems": ["Arcade"]}))["result"]["results"][0]
+        cps = (await rpc(ws, "media.search", {"systems": ["CPS1"]}))["result"]["results"]
+        meta = (await rpc(ws, "media.meta", {"mediaId": cps[0]["mediaId"]}))["result"]["media"]
+    assert set(snes) == {
+        "mediaId",
+        "titleId",
+        "name",
+        "system",
+        "path",
+        "relativePath",
+        "zapScript",
+        "hasCover",
+        "tags",
+    }
+    assert "systemId" not in snes and snes["system"]["id"] == "SNES"
+    assert snes["relativePath"] == "SNES/NAS/ActRaiser (USA).zip/ActRaiser (USA).sfc"
+    assert snes["tags"] == [{"tag": "sfc", "type": "extension"}] and snes["hasCover"] is False
+    assert arcade["path"].startswith("/media/fat/_Arcade/") and arcade["relativePath"].startswith("Arcade/")
+    assert len(cps) == 2 and all("relativePath" not in r and r["system"]["id"] == "CPS1" for r in cps)
+    assert {r["path"] for r in cps} <= {m["path"] for m in dev.fake.media if m["system"]["id"] == "Arcade"}
+    assert "relativePath" not in meta  # media.meta has none for the subsystem rows either
+
+
+async def test_search_relative_path_switch_still_works(sim: Simulation) -> None:
+    family(sim).fake.search_relative_path = False
+    async with aiohttp.ClientSession() as s, connect(family(sim), s) as ws:
+        row = (await rpc(ws, "media.search", {"systems": ["SNES"]}))["result"]["results"][0]
+        meta = (await rpc(ws, "media.meta", {"mediaId": row["mediaId"]}))["result"]["media"]
+    assert "relativePath" not in row and meta["relativePath"] == "SNES/Super Metroid (USA).sfc"
+
+
 async def test_fixture_awkward_names(sim: Simulation) -> None:
     fam = next(m for m in family(sim).fake.media if m["name"].startswith("Façade"))
     off = next(m for m in office(sim).fake.media if m["name"].startswith("Façade"))

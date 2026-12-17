@@ -76,7 +76,10 @@ confirmed on hardware is an `Assumption` (§13).
   reindex. It is never a Cartridge game id.
 - **Catalog and availability.**
   - `media.search`: cursor-paginated (`maxResults` ≤ 1000, `pagination.nextCursor`),
-    filterable by `systems`.
+    filterable by `systems`. A result row carries `mediaId`, `name`, `path`, a nested
+    `system` object (`system.id`, never a flat `systemId`), and `relativePath` except on
+    arcade subsystem rows (§7.1); it also carries `titleId`, `zapScript`, `hasCover` and
+    `tags`. Core 2.25.0 on a MiSTer, seen on hardware, 2026-12-16.
   - `systems {all: true}`: includes systems whose launcher (core) is unavailable, with
     `mediaCount`.
   - `launchers`.
@@ -235,10 +238,18 @@ devices:
 - `rel_path` is the path relative to that system's games folder, normalized: forward
   slashes, NFC Unicode, no leading slash.
 - **ASSUMPTION C-RELPATH:** Core's `relativePath` (from `media.meta`, or from search
-  results if they carry it) is relative to the system folder and identical on two devices
-  that mount the same share.
-  - If it isn't, the per-device config key `strip_prefixes` (a list of absolute prefixes)
-    derives `rel_path` from the absolute path.
+  results if they carry it) is `<system id>/<path inside the system folder>`, and
+  identical on two devices that mount the same share. The first segment is the Zaparoo
+  system id even when the folder on disk is named differently (`Arcade/x.mra` for a file
+  under `_Arcade`).
+  - Cartridge drops that leading segment when it equals the row's own system id, so
+    `rel_path` is system-relative as above. A `relativePath` without the prefix, or with
+    another system's id first, is kept as it is.
+  - The per-device config key `strip_prefixes` (a list of absolute prefixes) derives
+    `rel_path` from the absolute path instead, and gives the same result.
+  - Dropping the prefix changed every game id once, when this rule was introduced: a
+    library synced before it gets new ids on its next sync, which orphans favorites. v1
+    had one install, so there is no migration.
   - Either way, the same ROM must hash to the same id on both MiSTers. A fixture test pins
     this.
 
@@ -280,6 +291,17 @@ sync_runs(id PK, device, started_at, finished_at, status, seen, added, missing, 
   2. Page `media.search {systems: [s], maxResults: 500, cursor}` per system until done.
      - If results don't carry `relativePath`, batch `media.meta {items: [...≤100]}`
        (ASSUMPTION Z-SEARCH-FIELDS).
+     - A row's system is `system.id`, else `systemId`.
+     - Twelve arcade subsystems (CPS1, CPS2, ...) return rows with no `relativePath`, in
+       `media.search` and in `media.meta`. Each has a `path` under the arcade folder that is
+       also indexed under `Arcade`, where it has a `relativePath`: a second listing of the
+       same file, not a missing game. A row with no usable relative path whose `path` was
+       yielded under another system in the same run is an alias. It is not synced, not
+       counted as skipped, and one INFO line gives the alias count. The decision is made
+       after every system has been read, because systems come in Core's order. Their
+       games stay under `Arcade`; the subsystems are not separate systems in the UI.
+     - Any other row with no usable relative path is skipped with one warning, and a run
+       where nothing was usable fails.
      - Upsert `games` and `device_media`.
   3. Mark everything on this device not seen in this run `present = 0`. Write `sync_runs`.
      Push `sync.finished` on the EventHub.
@@ -411,13 +433,14 @@ sync, at concurrency 2.
   - The container never gets a writable mount.
   - Scraping runs elsewhere, with the scraper's credentials (§14).
 - **Locating a game.**
-  - The system folder is the path segment immediately before the game's `relativePath` in
+  - The system folder is the path segment immediately before the game's `rel_path` in
     the device's `abs_path`. Both are server-only (§6.3, ASSUMPTION C-RELPATH). For
-    example, `/media/fat/games/SNES/Super Metroid (Japan, USA).sfc` with `relativePath`
-    `Super Metroid (Japan, USA).sfc` gives the folder `SNES`.
+    example, `/media/fat/games/SNES/Super Metroid (Japan, USA).sfc` with `rel_path`
+    `Super Metroid (Japan, USA).sfc` (Core's `relativePath` is `SNES/Super Metroid (Japan, USA).sfc`)
+    gives the folder `SNES`.
   - The reader opens `<ART_SHARE_DIR>/SNES/gamelist.xml` and matches the `<game>` whose
     `<path>`, with any leading `./` removed and normalized to NFC, equals that
-    `relativePath`.
+    `rel_path`.
 - **Picking an image.** It takes `<thumbnail>` first, then `<image>` (ASSUMPTION
   G-LAYOUT: `gamelist.xml` sits in each system folder, its paths are relative to that
   folder, and box art is in one of those two elements, as Batocera and ES-style scrapers
@@ -639,8 +662,8 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
 |---|---|
 | Z-LEGACY | MiSTer Core admits unauthenticated plaintext LAN clients for every allow-listed method (incl. `media.image`) |
 | Z-ENDPOINT | `ws://<host>:7497/api/v0.1`, string ids, `ping`→`pong` |
-| Z-SEARCH-FIELDS | `media.search` results carry `mediaId`, `name`, `systemId`, `path` (and maybe `relativePath`) |
-| C-RELPATH | `relativePath` is system-folder-relative and identical across devices on one share |
+| Z-SEARCH-FIELDS | `media.search` results carry `mediaId`, `name`, `system.id` and `path`, and `relativePath` except for arcade subsystem rows |
+| C-RELPATH | `relativePath` is `<system id>/<path inside the system folder>` and identical across devices on one share |
 | Z-RUN-WAITS | `run` returns after the launch, ≤ 30 s |
 | Z-STOP-MENU | `stop` returns MiSTer to the menu and `media.stopped` follows |
 | Z-HISTORY-PATH | `media.history.mediaPath` / `media.active.mediaPath` equal the indexed path |

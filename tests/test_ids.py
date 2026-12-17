@@ -1,4 +1,4 @@
-from cartridge.ids import game_id, is_game_id, rel_path_from_abs, sort_title
+from cartridge.ids import game_id, is_game_id, rel_path_from_abs, sort_title, strip_system_prefix
 
 
 def test_game_id_shape() -> None:
@@ -29,6 +29,18 @@ def test_rel_path_from_abs_same_on_both_devices() -> None:
     a = rel_path_from_abs("/media/fat/games/SNES/a.sfc", ("/media/fat/games",))
     b = rel_path_from_abs("/userdata/roms/snes/a.sfc", ("/userdata/roms",))
     assert a == b == "a.sfc"
+
+
+def test_strip_system_prefix() -> None:
+    assert strip_system_prefix("SNES/Sub/a.sfc", "SNES") == "Sub/a.sfc"  # the device's shape
+    assert strip_system_prefix("SNES/NAS/Act (USA).zip/Act (USA).sfc", "SNES") == "NAS/Act (USA).zip/Act (USA).sfc"
+    assert strip_system_prefix("Sub/a.sfc", "SNES") == "Sub/a.sfc"  # no prefix: accepted as it is
+    assert strip_system_prefix("Genesis/a.md", "SNES") == "Genesis/a.md"  # another system's id is not ours to drop
+    assert strip_system_prefix("snes/a.sfc", "SNES") == "snes/a.sfc"  # the id is matched exactly
+    assert strip_system_prefix("SNES/SNES/a.sfc", "SNES") == "SNES/a.sfc"  # one segment only
+    assert strip_system_prefix("SNES.sfc", "SNES") == "SNES.sfc"
+    assert strip_system_prefix("/SNES//a.sfc", "SNES") == "a.sfc"  # normalized first
+    assert strip_system_prefix("SNES/", "SNES") == ""  # nothing left: the caller treats it as unusable
 
 
 def test_sort_title() -> None:
