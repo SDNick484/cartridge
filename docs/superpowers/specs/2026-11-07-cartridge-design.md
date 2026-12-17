@@ -7,7 +7,8 @@ this file in a reviewed PR.
 Cartridge is a self-hosted web app. It shows a game library as a box-art grid that you can
 filter by system and search. Picking a game launches it on a device you choose explicitly.
 v1 drives MiSTer FPGA devices through Zaparoo Core. The launch backend is a pluggable
-`LaunchTarget`, so a Batocera machine can be added later without reshaping the app.
+`LaunchTarget`; a Batocera machine running Zaparoo Core is driven by the same `ZaparooTarget`
+(`platform: batocera`, §11) without reshaping the app.
 
 ---
 
@@ -50,7 +51,7 @@ or tests. Examples use `example.com` and device names like `family-room` and `of
 | D8 | Artwork (amended 2026-11-08) | **The scraped share is the source of truth.** The owner scrapes the ROM share once, outside Cartridge, with a hash-matching scraper. Cartridge reads that art through its optional read-only share reader and through Zaparoo `media.image`, then falls back to libretro-thumbnails, then to a generated tile. Fallback art is upgraded when share art appears. Everything is cached locally. Cartridge holds no scraper credentials |
 | D9 | Stack | Async Python (Starlette + uvicorn), SQLite, plain-JS SPA, SSE. Two listeners in one process |
 | D10 | Shared code | Promote the Zaparoo client (and Access verification) into `mcp-server-shared`. Cartridge starts with local copies until those PRs merge |
-| D11 | Batocera later | `LaunchTarget` Protocol now. The cabinet most likely uses the same `ZaparooTarget` with `platform: batocera`; an `EmulationStationTarget` is the fallback |
+| D11 | Batocera later | `LaunchTarget` Protocol now. The cabinet most likely uses the same `ZaparooTarget` with `platform: batocera`; an `EmulationStationTarget` is the fallback. Done (issue #15): `platform: batocera` through `ZaparooTarget`, identity per §6.2; the fallback is not built |
 
 ---
 
@@ -105,6 +106,15 @@ confirmed on hardware is an `Assumption` (§13).
   - A configured static API key makes Core refuse every key-less client, the Zaparoo phone
     app included, so Cartridge never uses one.
   - An "encryption required" rejection is the JSON-RPC error `-32002`.
+- **Batocera.** From Zaparoo's Batocera platform pages, read 2026-12-17; nothing here has been
+  seen on a Batocera machine yet (§13, the `Z-BATO-*` assumptions).
+  - Core installs from Batocera's Content Downloader (or `zaparoo -install` over SSH) and runs as
+    `zaparoo_service`.
+  - Games live in `/userdata/roms/<folder>/`. Batocera's folders map onto Zaparoo's system ids,
+    which are the MiSTer ones: `snes` is `SNES`, `megadrive` is `Genesis`, `nes` is `NES`, and
+    `arcade`, `mame`, `fbneo` and a few more are all `Arcade`.
+  - EmulationStation is the launcher Core drives. `run` and `stop` are the same calls as on a
+    MiSTer; `stop` should close the emulator and return to EmulationStation.
 
 ---
 
@@ -127,7 +137,7 @@ confirmed on hardware is an `Assumption` (§13).
    │                 └ ZaparooTarget × N  (one WebSocket each)                │
    └─────────────────────────────┼────────────────────────────────────────────┘
                                  ▼
-                 Zaparoo Core on each MiSTer (ws :7497)
+                 Zaparoo Core on each MiSTer or Batocera machine (ws :7497)
                  ROMs on a shared SMB/CIFS mount, indexed by each Core
 ```
 
@@ -200,6 +210,10 @@ class LaunchTarget(Protocol):
 
 - `TargetRef` is opaque to everything except the target that issued it. For Zaparoo it
   wraps a `mediaId`; an ES target would wrap its own game id.
+- `ZaparooTarget` serves both platforms with the same calls. `platform` changes only wording
+  (the setup hint names the README's MiSTer or Batocera section, and a `launch_repair` asks
+  for the missing "core" or "emulator") and, through config, the default `strip_prefixes`
+  (§6.1). Nothing in the target assumes MiSTer paths.
 - `abs_path` and `TargetRef` live only in `device_media` and never leave the server.
 
 ---
@@ -213,7 +227,7 @@ devices:
   - name: family-room          # [a-z0-9-]{1,32}; the id used in URLs and the selector
     label: Family Room          # shown in the UI
     model: SuperStation One     # free text, shown in the UI
-    platform: mister            # mister | batocera (batocera not implemented in v1)
+    platform: mister            # mister (default) | batocera
     transport: zaparoo
     host: 192.0.2.10
     port: 7497                  # default 7497
@@ -229,15 +243,25 @@ devices:
     platform: mister
     transport: zaparoo
     host: 192.0.2.11
+  - name: game-room
+    label: Game Room
+    model: Batocera PC
+    platform: batocera
+    transport: zaparoo
+    host: 192.0.2.12
+    strip_prefixes: [/userdata/roms]   # the default for batocera when the key is absent
 ```
 
 - Validation runs at startup: names must be unique and match the pattern, the host must be
-  an IP or hostname, and the port 1–65535.
+  an IP or hostname, and the port 1–65535. `platform` is `mister` or `batocera`; both need
+  `transport: zaparoo`.
 - `pre_launch` is optional. When present, `url` is required and is an `http` or `https` URL
   with a valid host, `wait_seconds` is a number from 0 to 30 (default 0), `on_failure` is
   `continue` (default) or `abort`, and no other keys are allowed. A bad block makes the
   device misconfigured like any other bad field, so a hook meant to abort can never be
   skipped silently. No sentence quotes the URL or any value of the block (§9.9).
+- `strip_prefixes` defaults to `[/userdata/roms]` for `platform: batocera` and to none for
+  `mister`. An explicit list, empty included, is used as given.
 - A bad device entry is reported by `check` and on the device card ("misconfigured: …").
   It doesn't stop the other devices from working.
 - `include_systems` is optional: a list of non-blank strings, anything else is an error
@@ -266,6 +290,22 @@ devices:
     had one install, so there is no migration.
   - Either way, the same ROM must hash to the same id on both MiSTers. A fixture test pins
     this.
+- **Across platforms (MiSTer and Batocera).** A game on both machines is one game when it has
+  the same system id and the same path inside its system folder.
+  - `system_id` is the row's Zaparoo system id on both platforms (ASSUMPTION Z-BATO-SYSTEMS).
+    Batocera's folder names (`megadrive`) never enter identity.
+  - On a MiSTer, `rel_path` comes from `relativePath` as above. On Batocera it comes from the
+    absolute path with `strip_prefixes: [/userdata/roms]` (the default for the platform):
+    the prefix and then the system folder are dropped, so `/userdata/roms/megadrive/Sonic.md`
+    and a MiSTer's `Genesis/Sonic.md` both give `(Genesis, Sonic.md)`. Cartridge doesn't
+    rely on what Batocera's `relativePath` holds (ASSUMPTION Z-BATO-SEARCH).
+  - The same game at different sub-paths is two games: `Genesis/Shmups/x.md` on one machine
+    and `megadrive/x.md` on the other, a file inside a `.zip` on one and the `.zip` on the
+    other, and arcade sets (a MiSTer `.mra` against a Batocera `.zip`). Each is available only
+    where it is. The README says to lay the folders out alike.
+  - Two folders of one Batocera system holding the same file name (`mame/x.zip`,
+    `fbneo/x.zip`) are one game on that device; the row listed last is the one launched.
+  - A fixture test with one simulated MiSTer and one simulated Batocera device pins this.
 
 ### 6.3 SQLite schema (`/var/lib/cartridge/cartridge.db`)
 
@@ -643,11 +683,13 @@ sync, at concurrency 2.
   derived from the sibling, which is the same author and MIT-licensed. A header comment
   names the pending promotion. Switching later is a file replacement plus a `shared.lock`
   bump.
-- **Batocera later.**
-  - Zaparoo Core on Batocera has legacy access, so the first attempt is `ZaparooTarget` with
-    `platform: batocera`. Batocera's ROM folder names differ, so `rel_path` uses
-    `strip_prefixes`.
-  - If Core on Batocera can't launch reliably, `EmulationStationTarget` wraps
+- **Batocera.**
+  - Zaparoo Core on Batocera has legacy access (ASSUMPTION Z-BATO-LEGACY), so Batocera is
+    `ZaparooTarget` with `platform: batocera`. Batocera's ROM folder names differ, so
+    `rel_path` uses `strip_prefixes`, defaulting to `[/userdata/roms]` (§6.1, §6.2).
+  - `cartridge simulate --batocera` adds a simulated Batocera device (`game-room`) whose
+    fixture has Batocera paths and whose `version` reports `"platform": "batocera"`.
+  - If Core on Batocera can't launch reliably (ASSUMPTION Z-BATO-RUN), `EmulationStationTarget` wraps
     `mcp-server-batocera`'s `EmulationStationClient`, either copied or promoted the same
     way.
   - Neither target changes the web layer.
@@ -685,6 +727,10 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
   - Fixtures: `family-room` and `office` share most games. `office` lacks one core, one ROM
     is on `family-room` only, and one fixture game has awkward characters (`&`, `:`, a
     non-ASCII letter).
+  - `game-room` is a Batocera device (`/userdata/roms/<folder>/` paths, `megadrive` for
+    `Genesis`, `mame` for `Arcade`). It shares three games with `family-room` (and one with
+    `office`) at the same path inside the system folder, holds Gunstar Heroes at another
+    sub-path, and has two games no MiSTer has.
 - **Must-have tests:**
   - **Identity:** the same ROM on two fixture devices gets one `game_id`, and the id is
     stable across a reindex.
@@ -739,6 +785,10 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
 | L-THUMB-URL | libretro-thumbnails URL and character-replacement rule |
 | Z-IMAGE-GAMELIST | After Core rebuilds its media database on a share that holds ES-style `gamelist.xml` and images, `media.image` returns that box art for `imageTypes: ["boxart","cover"]` |
 | G-LAYOUT | The scraper writes `gamelist.xml` into each system folder, with `./`-relative `<path>`s that equal Core's `relativePath`, and box art in `<thumbnail>` or `<image>` |
+| Z-BATO-LEGACY | Batocera Core admits unauthenticated plaintext LAN clients for every allow-listed method |
+| Z-BATO-SEARCH | On Batocera, `media.search` rows carry `mediaId`, `name`, `system.id` and `path`, with `path` under `/userdata/roms/<folder>/` |
+| Z-BATO-SYSTEMS | Core on Batocera gives a console the same system id as on MiSTer (`Genesis` for the `megadrive` folder) |
+| Z-BATO-RUN | On Batocera, `run` returns after the game starts under EmulationStation, and `stop` returns to EmulationStation with `media.stopped` following |
 
 ---
 
@@ -796,7 +846,8 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
     shared-file rule, and the assumption tagging;
   - the module map and the gate.
 - **README:** what it is; screenshots from the simulator; **Install Zaparoo Core on a
-  MiSTer**; device config; deploy on Alpine; cloudflared and Access; **Artwork: scrape your share**
+  MiSTer**; device config; **Batocera** (Core install pointer, the `strip_prefixes` example,
+  and what makes a game on both machines one game); deploy on Alpine; cloudflared and Access; **Artwork: scrape your share**
   (below) and each art source's terms; Home Assistant tracking via `mcp-server-misterfpga track`; the assumptions
   table; and `cartridge simulate` for trying it without hardware.
   - **Install Zaparoo Core on a MiSTer** (it isn't installed by default):
@@ -829,7 +880,7 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
 
 ## 15. Out of scope for v1
 
-- The Batocera target (the Protocol and config field exist).
+- The `EmulationStationTarget` fallback for Batocera (§11), and play tracking on Batocera.
 - `auth: paired`. The transport seam and the `-32002` handling exist, and a `cartridge pair`
   CLI comes later.
 - ScreenScraper or any other credentialed scraper **inside Cartridge**. Scraping is the

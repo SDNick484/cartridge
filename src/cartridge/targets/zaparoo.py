@@ -1,4 +1,4 @@
-"""ZaparooTarget: the LaunchTarget for a MiSTer running Zaparoo Core, on top of ZaparooClient.
+"""ZaparooTarget: the LaunchTarget for a MiSTer or a Batocera machine running Zaparoo Core, on top of ZaparooClient.
 
 Notes on behaviour worth knowing:
 - ``media.started`` may arrive before or after the ``run`` reply (not guaranteed), so now-playing is
@@ -13,6 +13,8 @@ Notes on behaviour worth knowing:
 - Systems in ``EXCLUDED_SYSTEMS`` (MiSTer scripts) are neither listed by ``catalog`` nor launched by ``launch``,
   unless the device config lists them in ``include_systems``.
 - Zaparoo errors during ``catalog``/``history``/``systems`` propagate: a half-read catalog must fail the sync.
+- The platform changes only wording (the setup hint, "core" or "emulator") and, through config, the default
+  ``strip_prefixes`` (Batocera's ROM root). Every call is the same on both platforms (spec 11).
 """
 
 from __future__ import annotations
@@ -62,6 +64,12 @@ from .base import (
 log = logging.getLogger(__name__)
 
 SETUP_HINT = 'See the README section "Install Zaparoo Core on a MiSTer".'
+SETUP_HINTS: dict[str, str] = {
+    "mister": SETUP_HINT,
+    "batocera": 'See the README section "Batocera".',
+}
+# What runs a system on each platform, for the sentence after a launch_repair.
+RUNNER_NOUN: dict[str, str] = {"mister": "core", "batocera": "emulator"}
 SEARCH_PAGE = 500
 META_BATCH = 100
 STOP_WAIT = 5.0  # ASSUMPTION Z-STOP-MENU: stop is followed by media.stopped (or an empty media.active) this fast
@@ -81,7 +89,8 @@ class ZaparooTarget:
         self._label = config.label
         self._strip = config.strip_prefixes
         self._excluded = EXCLUDED_SYSTEMS - {s.lower() for s in config.include_systems}
-        self._client = client or ZaparooClient(config.label, config.host, config.port, setup_hint=SETUP_HINT)
+        setup_hint = SETUP_HINTS.get(config.platform, SETUP_HINT)
+        self._client = client or ZaparooClient(config.label, config.host, config.port, setup_hint=setup_hint)
         self._listeners: list[Callable[[TargetEvent], None]] = []
         self._now_playing: NowPlaying | None = None
         self._gen = 0  # bumped whenever now-playing may have changed, to discard stale media.active reads
@@ -235,6 +244,7 @@ class ZaparooTarget:
                 relatives = await self._relative_paths(rows)
                 for row in rows:
                     abs_path = str(row.get("path") or "")
+                    # ASSUMPTION Z-BATO-SYSTEMS: Core on Batocera names systems as on MiSTer (`Genesis` for `megadrive`)
                     sys_id = _row_system(row) or str(system["id"])
                     rel = self._rel_path(abs_path, relatives.get(row["mediaId"]), sys_id)
                     key = normalize_rel_path(abs_path)
@@ -364,6 +374,7 @@ class ZaparooTarget:
             await self.return_to_menu()
         try:
             # ASSUMPTION Z-RUN-WAITS: the reply comes after the launch finished (Core waits up to 30 s)
+            # ASSUMPTION Z-BATO-RUN: on Batocera too, with the game started under EmulationStation
             await self._client.call("run", {"text": zap_script}, timeout=RUN_TIMEOUT)
         except ZaparooError as exc:
             raise self._run_failure(exc) from None
@@ -409,9 +420,9 @@ class ZaparooTarget:
                 return LaunchTimeout(f"{label} took too long to launch this; it may still be starting.")
             case "launch_repair":
                 log.debug("%s: launch_repair reason: %r", self.name, exc.reason)  # Core's string may carry paths
+                runner = RUNNER_NOUN.get(self.platform, "core")
                 return LaunchFailed(
-                    f"{label} couldn't start this game; check that its core is installed.",
-                    exc.reason,
+                    f"{label} couldn't start this game; check that its {runner} is installed.", exc.reason
                 )
         log.warning("%s: run failed: %s", self.name, exc)
         return LaunchFailed(f"{label} couldn't start this game; the server log has details.", exc.reason)
@@ -420,7 +431,7 @@ class ZaparooTarget:
         label = self._label
         stops = self._stops
         try:
-            await self._client.call("stop")
+            await self._client.call("stop")  # ASSUMPTION Z-BATO-RUN: on Batocera, back to EmulationStation
             async with asyncio.timeout(STOP_WAIT):  # ASSUMPTION Z-STOP-MENU
                 while self._stops == stops:
                     if await self._client.call("media.active") is None:

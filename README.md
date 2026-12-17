@@ -1,12 +1,12 @@
 # Cartridge
 
-Cartridge is a self-hosted web app that browses your MiSTer FPGA game library as a cover-art grid and launches games on the MiSTer you pick, through [Zaparoo Core](https://zaparoo.org). It runs on any small always-on machine on your network (an Alpine container, a Raspberry Pi, a server), indexes each device's library through Zaparoo, and works from a phone or from a TV browser with a D-pad.
+Cartridge is a self-hosted web app that browses your MiSTer FPGA game library as a cover-art grid and launches games on the MiSTer you pick, through [Zaparoo Core](https://zaparoo.org). It runs on any small always-on machine on your network (an Alpine container, a Raspberry Pi, a server), indexes each device's library through Zaparoo, and works from a phone or from a TV browser with a D-pad. A Batocera machine running Zaparoo Core works too (see [Batocera](#batocera)).
 
 - Anyone on your home network can browse, launch, return a device to the menu and star favorites, with no login. The device you are launching on is always visible, and launching onto a busy device asks first.
 - From outside the house, people you allow through Cloudflare Access get the same catalog read-only. They can never launch or control a device.
 - Nothing in the browser ever sees a ROM path or a device address, and no request can choose a device that isn't in your config.
 
-Status: built against a simulator; a first run on one real MiSTer (2026-12-16) verified 3 of the 11 protocol assumptions. [HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md) is the checklist and records what was seen.
+Status: built against a simulator; a first run on one real MiSTer (2026-12-16) verified 3 of the 15 protocol assumptions; Batocera hasn't been tried on hardware yet. [HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md) is the checklist and records what was seen.
 
 ## Screenshots
 
@@ -49,17 +49,47 @@ devices:
     host: 192.0.2.11
     port: 7497
     auth: legacy
+  - name: game-room
+    label: Game Room
+    model: Batocera PC
+    platform: batocera       # see Batocera, below
+    transport: zaparoo
+    host: 192.0.2.12
 ```
 
-Validation: `name` is 1 to 32 characters from `a-z0-9-` and unique; `host` is an IP address or hostname; `port` is 1 to 65535 (default 7497); `platform` is `mister` and `transport` is `zaparoo` (Batocera isn't supported in v1); `auth` is `legacy` (`paired` isn't implemented yet). A bad entry doesn't stop the others: its card shows a sentence saying what to fix, and `cartridge check` prints the same sentences.
+Validation: `name` is 1 to 32 characters from `a-z0-9-` and unique; `host` is an IP address or hostname; `port` is 1 to 65535 (default 7497); `platform` is `mister` (the default) or `batocera`, and `transport` is `zaparoo` for both; `auth` is `legacy` (`paired` isn't implemented yet). A bad entry doesn't stop the others: its card shows a sentence saying what to fix, and `cartridge check` prints the same sentences.
 
-**`strip_prefixes`** is optional, a list of absolute path prefixes. Game identity is the system plus the path inside the system folder, so two MiSTers that share one library match up. Normally Zaparoo reports that relative path itself, as `<system id>/<path inside the system folder>`, and Cartridge drops the leading system id. Some arcade subsystems (CPS1, CPS2, and so on) report no relative path because their files are also listed under `Arcade`; Cartridge leaves those second listings out and logs one line with their count. If Zaparoo doesn't report a relative path, or your devices mount the same share at different places, list the prefixes. The longest matching prefix is removed from each absolute path, then the first remaining segment (the system folder) is dropped, so with `strip_prefixes: [/media/fat/games]` the path `/media/fat/games/SNES/a.sfc` gives `a.sfc`, and `/userdata/roms/snes/a.sfc` gives the same with `[/userdata/roms]`. When set, it overrides the relative path Zaparoo reports.
+**`strip_prefixes`** is optional, a list of absolute path prefixes. Game identity is the system plus the path inside the system folder, so two MiSTers that share one library match up. Normally Zaparoo reports that relative path itself, as `<system id>/<path inside the system folder>`, and Cartridge drops the leading system id. Some arcade subsystems (CPS1, CPS2, and so on) report no relative path because their files are also listed under `Arcade`; Cartridge leaves those second listings out and logs one line with their count. If Zaparoo doesn't report a relative path, or your devices mount the same share at different places, list the prefixes. The longest matching prefix is removed from each absolute path, then the first remaining segment (the system folder) is dropped, so with `strip_prefixes: [/media/fat/games]` the path `/media/fat/games/SNES/a.sfc` gives `a.sfc`, and `/userdata/roms/snes/a.sfc` gives the same with `[/userdata/roms]`. When set, it overrides the relative path Zaparoo reports. A `platform: batocera` device without the key gets `[/userdata/roms]` (see [Batocera](#batocera)).
 
 **`pre_launch`** is optional: a webhook Cartridge calls just before each launch on that device. See [Pre-launch hook](#pre-launch-hook).
 
 **`include_systems`** is optional, a list of Zaparoo system ids. Zaparoo indexes MiSTer shell scripts (under `/media/fat/Scripts/`) as a system with the id `Script`, and a Play button on one would run a script on the device, so Cartridge leaves that system out of the catalog and refuses to launch it. List `Script` here to bring it back for that device: `include_systems: [Script]`. Ids are compared without regard to case, and an id the device doesn't have is ignored. After you change it, restart Cartridge and sync: scripts you excluded show up as no longer present on the next sync, and the games of a system you add appear.
 
 **`LAN_HOSTS`** (a setting, below) is a guard against DNS rebinding: the LAN app answers only requests whose `Host` header is on its allow-list, ignoring case and port. With a wildcard bind (`0.0.0.0`) the default list includes `localhost`, the machine's own addresses and its hostname (also as `<hostname>.local`), so `http://192.0.2.20:8770/` and `http://cartridge.local:8770/` just work. With a specific bind address the list is that address plus the same names. If you reach Cartridge by any other name (a DNS alias, a reverse proxy name on your LAN), set `LAN_HOSTS` to a comma-separated list of every name you use, for example `LAN_HOSTS=cartridge.lan,192.0.2.20`. Setting it replaces the default list.
+
+## Batocera
+
+A Batocera machine with Zaparoo Core installed is driven like a MiSTer, with the same Zaparoo calls (`platform: batocera`). It shares the grid with your MiSTers, and you choose where to play.
+
+1. Install Zaparoo Core on Batocera by following Zaparoo's Batocera guide (`https://zaparoo.org/docs/platforms/batocera/`). The simplest route is **Updates & Downloads → Content Downloader → SYS → Zaparoo Core**. Make sure `zaparoo_service` is enabled under **System Settings → Services**, so Core runs at boot.
+2. Open `http://<batocera-ip>:7497/app/` and build the media database. Don't configure a Zaparoo API key.
+3. Add the device to `devices.yaml`:
+
+   ```yaml
+     - name: game-room
+       label: Game Room
+       model: Batocera PC
+       platform: batocera
+       transport: zaparoo
+       host: 192.0.2.12
+       strip_prefixes: [/userdata/roms]   # the default for platform: batocera, shown here for clarity
+   ```
+
+**One game on both machines.** A game's identity is its Zaparoo system id plus its path inside the system folder. Zaparoo uses the same system ids on both platforms, even where Batocera's folder has another name (`megadrive` is `Genesis`; `mame` and `fbneo` are `Arcade`). Batocera keeps games in `/userdata/roms/<folder>/`, so Cartridge removes `/userdata/roms` and then the folder: `/userdata/roms/megadrive/Sonic.md` gives `Sonic.md`, the same as `Genesis/Sonic.md` on a MiSTer. The grid shows one Sonic, available on both. If Zaparoo on Batocera turns out to report a usable relative path itself, `strip_prefixes: []` makes Cartridge use that instead.
+
+**The same game at different sub-paths is two games.** `Shmups/Gunstar Heroes.md` inside the Genesis folder on a MiSTer and `Gunstar Heroes.md` directly in `megadrive` on Batocera are two tiles, each available on one device. So are a file inside a `.zip` on one machine and the `.zip` itself on the other, and arcade games (a MiSTer `.mra` and a Batocera `.zip` set are different files). Lay the folders out the same way on both machines to get one tile per game. If two Batocera folders of one system hold the same file name (`mame/x.zip` and `fbneo/x.zip`), Cartridge treats them as one game on that device.
+
+Return to menu stops the game and goes back to EmulationStation. Everything Batocera-specific is unverified on hardware: see `Z-BATO-LEGACY`, `Z-BATO-SEARCH`, `Z-BATO-SYSTEMS` and `Z-BATO-RUN` below.
 
 ## Deploy on Alpine
 
@@ -76,7 +106,7 @@ sh deploy/alpine/install.sh "$PWD"
 | Path | What | Owner and mode |
 |---|---|---|
 | `/etc/conf.d/cartridge` | settings (below) | `root:cartridge` 0640 |
-| `/etc/cartridge/devices.yaml` | your MiSTers | `root:cartridge` 0640 |
+| `/etc/cartridge/devices.yaml` | your devices | `root:cartridge` 0640 |
 | `/var/lib/cartridge/` | database and artwork cache | `cartridge` 0700 |
 | `/var/log/cartridge/cartridge.log` | service output | `cartridge` |
 
@@ -205,7 +235,7 @@ The service log (`/var/log/cartridge/cartridge.log`) timestamps every line in UT
 | You see | Cause and fix |
 |---|---|
 | A card says "offline" or "No answer from Office: is it on and on the network?" | The MiSTer is off or unreachable. Its games stay browsable from cache, but Play is disabled. Check the `host` and `port` in `devices.yaml` and that you can open `http://<mister-ip>:7497/app/`. |
-| "Connection refused", or a sentence pointing here | Zaparoo Core isn't installed or isn't running on that MiSTer. Follow [Install Zaparoo Core on a MiSTer](#install-zaparoo-core-on-a-mister). |
+| "Connection refused", or a sentence pointing here | Zaparoo Core isn't installed or isn't running on that MiSTer. Follow [Install Zaparoo Core on a MiSTer](#install-zaparoo-core-on-a-mister), or [Batocera](#batocera) for a Batocera machine. |
 | The card shows **Needs pairing**, with "Office needs pairing: Zaparoo's encryption is on and Cartridge can't pair yet. Turn encryption off in Zaparoo's config (see the README)." | Core requires encryption, which Cartridge doesn't support yet (`auth: paired` comes later). Turn it off on the MiSTer by setting `encryption = false` in Zaparoo Core's configuration, then restart Core. The exact file and section are unverified: check Zaparoo's documentation (see `Z-ENC-ERROR` below). |
 | The grid is empty and says it hasn't been indexed | Build the media database in Zaparoo's web UI (`http://<mister-ip>:7497/app/`), then press **Sync now**. |
 | A sync failed (error on the card) | The previous data is kept; nothing is marked missing from a failed run. Fix the cause (usually the device dropped off the network) and press **Sync now**, or run `cartridge sync` as the service user. Sync now is limited to once a minute per device. |
@@ -218,7 +248,7 @@ The service log (`/var/log/cartridge/cartridge.log`) timestamps every line in UT
 
 ## Assumptions
 
-Some facts about Zaparoo Core and libretro-thumbnails are taken from documentation; those marked `unverified` haven't been confirmed on a real MiSTer. Each is cited in the code as `# ASSUMPTION <id>` and has a checklist in [HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md). When you verify one, change its status here.
+Some facts about Zaparoo Core and libretro-thumbnails are taken from documentation; those marked `unverified` haven't been confirmed on a real MiSTer (or, for the Batocera ones, on a real Batocera machine). Each is cited in the code as `# ASSUMPTION <id>` and has a checklist in [HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md). When you verify one, change its status here.
 
 | Id | Claim | Status |
 |---|---|---|
@@ -233,6 +263,10 @@ Some facts about Zaparoo Core and libretro-thumbnails are taken from documentati
 | `Z-IMAGE` | `media.image` inline returns base64 and `contentType`, and an error or empty result when there is no art | verified |
 | `Z-ENC-ERROR` | The encryption-required rejection is error code `-32002` | unverified |
 | `L-THUMB-URL` | libretro-thumbnails URL and character-replacement rule | unverified |
+| `Z-BATO-LEGACY` | Batocera Core admits unauthenticated plaintext LAN clients for every allow-listed method | unverified |
+| `Z-BATO-SEARCH` | On Batocera, `media.search` rows carry `mediaId`, `name`, `system.id` and `path`, with `path` under `/userdata/roms/<folder>/` | unverified |
+| `Z-BATO-SYSTEMS` | Core on Batocera gives a console the same system id as on MiSTer (`Genesis` for the `megadrive` folder) | unverified |
+| `Z-BATO-RUN` | On Batocera, `run` returns after the game starts under EmulationStation, and `stop` returns to EmulationStation with `media.stopped` following | unverified |
 
 ## Try it without hardware: `cartridge simulate`
 
@@ -241,7 +275,7 @@ python3.11 -m venv .venv && . .venv/bin/activate && python -m pip install -e ".[
 cartridge simulate        # two simulated MiSTers and a server at http://127.0.0.1:8770/
 ```
 
-`simulate` starts two fake Zaparoo devices (`family-room` and `office`) with a small generated library and a server pointed at them. Options: `--dir <path>` for where it keeps its files (default `./sim-data`), `--lan-bind HOST:PORT`, and `--fakes-only` to start only the fake devices and print the path of their `devices.yaml`. It never touches a real device. Set `ART_ONLINE=0` to keep it off the internet.
+`simulate` starts two fake Zaparoo devices (`family-room` and `office`) with a small generated library and a server pointed at them. Options: `--dir <path>` for where it keeps its files (default `./sim-data`), `--lan-bind HOST:PORT`, `--batocera` to add a third, simulated Batocera device (`game-room`, with Batocera-style paths that share most games with the MiSTers), and `--fakes-only` to start only the fake devices and print the path of their `devices.yaml`. It never touches a real device. Set `ART_ONLINE=0` to keep it off the internet.
 `--pre-launch-hook` gives `family-room` a [pre-launch hook](#pre-launch-hook) pointed at a tiny local receiver that prints each event it gets.
 
 For development, see [CLAUDE.md](CLAUDE.md): the verification gate is `python -m pytest && python -m ruff check . && python -m ruff format --check . && python -m mypy && python scripts/check_js.py`, and browser smoke tests run with `python -m pytest -m e2e`.

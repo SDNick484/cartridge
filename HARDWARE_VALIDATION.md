@@ -4,6 +4,8 @@ Cartridge is built and tested against a simulated Zaparoo Core (`cartridge simul
 
 Setup: a MiSTer with Zaparoo Core installed and its media database built (README, "Install Zaparoo Core on a MiSTer"), its address in `devices.yaml` (use `192.0.2.10` below as a stand-in), Cartridge running, and a WebSocket client such as `websocat` on the same network. Run `cartridge check` first: it should print `office: online`.
 
+Batocera setup (for the Batocera sections at the end): a Batocera machine with Zaparoo Core installed and its media database built (README, "Batocera"), in `devices.yaml` as `game-room` with `platform: batocera` (use `192.0.2.12` below as a stand-in), and, for the cross-platform checks, a MiSTer whose library holds some of the same games at the same paths inside the system folders. `cartridge check` should print `game-room: online`.
+
 ## Runs
 
 - **2026-12-16**: one MiSTer Pi, Zaparoo Core 2.25.0 (`platform: mister`), 7011 indexed media, no API key configured. Cartridge 0.1.0 as the OpenRC service on Alpine, `auth: legacy`. Raw calls were sent from a Python WebSocket client on the same network (not `websocat`). The owner watched the MiSTer's screen for the launch and the return to menu. Not run: `Z-INDEXING`, `Z-ENC-ERROR`, `L-THUMB-URL`. Only one MiSTer was available, so nothing across devices was checked.
@@ -134,3 +136,53 @@ Claim: art lives at `https://thumbnails.libretro.com/<Playlist Name>/Named_Boxar
 Expected: `200 image/png` for files the repository has, and the same covers appear in Cartridge. A file name whose reserved characters were replaced with `_` resolves; if it doesn't, the replacement rule in `src/cartridge/art.py` is wrong. A miss is a generated tile, not an error.
 
 Not run on 2026-12-16.
+
+## `Z-BATO-LEGACY`: unauthenticated LAN access on Batocera
+
+Claim: Batocera Core admits unauthenticated plaintext LAN clients for every allow-listed method.
+
+1. With Zaparoo's API key and encryption unconfigured on the Batocera machine, run `websocat ws://192.0.2.12:7497/api/v0.1`.
+2. Send `{"jsonrpc":"2.0","id":"1","method":"version"}`, then the same with `"method":"media"`, `"systems"`, `"launchers"`, `"media.search"` (params `{"query":"a"}`), `"media.meta"` (params `{"mediaId":<an id from the search>}`), `"media.image"` (params `{"mediaId":<id>,"imageTypes":["boxart","cover"],"maxSize":512,"delivery":"inline"}`), `"media.active"` and `"media.history"`.
+3. In Cartridge, open `game-room`, run a sync, launch a game, return to menu.
+
+Expected: every call returns a `result` (or, for `media.image` on a game without art, a not-found error), never an authentication or permission error; `version` reports `"platform": "batocera"`; and the Cartridge steps work with no credentials configured. If Core refuses, `auth: paired` is needed, which Cartridge doesn't have yet.
+
+Not run yet.
+
+## `Z-BATO-SEARCH`: media.search rows on Batocera
+
+Claim: on Batocera, `media.search` rows carry `mediaId`, `name`, `system.id` and `path`, with `path` under `/userdata/roms/<folder>/`.
+
+1. Send `{"jsonrpc":"2.0","id":"1","method":"media.search","params":{"systems":["Genesis"],"maxResults":5}}`, and the same for `SNES` and `Arcade`.
+2. Inspect the rows, and compare a few `path` values with the files on the machine (`ls /userdata/roms/megadrive` over SSH, or Batocera's file manager).
+3. Record what `relativePath` looks like, if present: does it start with the folder (`megadrive/...`), the system id (`Genesis/...`), or neither?
+4. In Cartridge, press **Sync now** on `game-room` and read the service log.
+
+Expected: every row carries `mediaId`, `name`, a nested `system` object with `id`, and a `path` starting `/userdata/roms/<folder>/`. The sync succeeds with no "skipped" warning, and the grid lists the Batocera library with correct titles. If paths live under another root, set `strip_prefixes` on the device to that root and fix the README and this claim. If `relativePath` is `<system id>/<path inside the system folder>`, note it: `strip_prefixes: []` would then work too.
+
+Not run yet.
+
+## `Z-BATO-SYSTEMS`: system ids agree across platforms
+
+Claim: Core on Batocera gives a console the same system id as on MiSTer (`Genesis` for the `megadrive` folder).
+
+1. Send `{"jsonrpc":"2.0","id":"1","method":"systems"}` to the Batocera machine and to a MiSTer, and compare the ids of the systems both have.
+2. Pick a game that is on both machines at the same path inside the system folder, for example `megadrive/<file>.md` on Batocera and `Genesis/<file>.md` on the MiSTer, and send `media.search` with its name to each. Compare `system.id`.
+3. In Cartridge, sync both devices, find the game and open its sheet.
+
+Expected: the ids are equal (`Genesis` on both, not `megadrive`), and the sheet shows one game available on both devices. A game at a different sub-path on each machine shows as two games, as the README says. If the ids differ, games on both machines show twice: record the mapping here, and the identity rule in spec 6.2 needs a change.
+
+Not run yet.
+
+## `Z-BATO-RUN`: launch and stop under EmulationStation
+
+Claim: on Batocera, `run` returns after the game starts under EmulationStation, and `stop` returns to EmulationStation with `media.stopped` following.
+
+1. Keep a `websocat` session open. Get a game's `zapScript` with `{"jsonrpc":"2.0","id":"1","method":"media.meta","params":{"mediaId":<id>}}`, then send `{"jsonrpc":"2.0","id":"2","method":"run","params":{"text":"<that zapScript>"}}` and time the reply against the screen.
+2. Send `{"jsonrpc":"2.0","id":"3","method":"media.active"}` while the game runs, and compare its `mediaPath` with the game's `path` from `media.search` (`Z-HISTORY-PATH` on Batocera).
+3. Send `{"jsonrpc":"2.0","id":"4","method":"stop"}`, watch for a `media.stopped` notification, and send `media.active` again.
+4. In Cartridge: **Play on Game Room**, check the card shows the game as now playing, launch another game onto it with replace, then **Return to menu**. Check **Recently played** afterwards.
+
+Expected: the `run` reply arrives after the game is on screen, within 30 s; `media.active` names the game with the indexed path; after `stop` the emulator closes, EmulationStation is back, `media.stopped` arrives within about 5 s (or `media.active` is `null`); and in Cartridge the card follows each step and the game appears under Recently played. If `stop` doesn't close the emulator, Batocera needs the `EmulationStationTarget` fallback (spec 11).
+
+Not run yet.

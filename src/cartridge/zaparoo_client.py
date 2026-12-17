@@ -1,4 +1,4 @@
-"""Zaparoo Core's API: one long-lived WebSocket per MiSTer, speaking JSON-RPC 2.0.
+"""Zaparoo Core's API: one long-lived WebSocket per device (MiSTer or Batocera), speaking JSON-RPC 2.0.
 
 Local copy pending promotion to mcp-server-shared (spec §11); derived from mcp-server-misterfpga (MIT).
 
@@ -18,7 +18,8 @@ How it works:
   ``PING_EVERY`` and drop the connection if nothing at all has arrived for ``SILENCE_LIMIT``, so a MiSTer
   that was switched off is noticed although no TCP error ever arrives.
 - No authentication: on MiSTer, Zaparoo admits unauthenticated LAN clients as "legacy"
-  (ASSUMPTION Z-LEGACY), which is enough for every method below.
+  (ASSUMPTION Z-LEGACY), which is enough for every method below. Batocera is assumed to do the same
+  (ASSUMPTION Z-BATO-LEGACY).
 - Encryption: a Core with encryption on answers every request, ``version`` included, with -32002
   (ASSUMPTION Z-ENC-ERROR). The client then sets ``needs_pairing`` and drops the socket rather than
   holding it open: an open socket that can't do anything is not "connected", and a fresh attempt with
@@ -111,7 +112,7 @@ def describe_failure(exc: BaseException, label: str, port: int, setup_hint: str)
     if isinstance(os_error, OSError) and os_error.errno == errno.ECONNREFUSED:
         return (
             f"Zaparoo Core isn't running on {label} (connection refused on port {port}). "
-            f"The MiSTer is on, but nothing is listening. {setup_hint}"
+            f"The machine is on, but nothing is listening. {setup_hint}"
         )
     if isinstance(exc, aiohttp.WSServerHandshakeError):
         return f"{label} answered on port {port}, but not as Zaparoo's API ({exc.status}): is this Zaparoo Core?"

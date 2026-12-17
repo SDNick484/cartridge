@@ -30,3 +30,13 @@ devices:
     host: 192.0.2.11
     port: 7497
     auth: legacy
+  # A Batocera machine with Zaparoo Core (README, "Batocera"). strip_prefixes defaults to
+  # [/userdata/roms] for platform: batocera, so games it shares with a MiSTer are one game.
+  #- name: game-room
+  #  label: Game Room
+  #  model: Batocera PC
+  #  platform: batocera
+  #  transport: zaparoo
+  #  host: 192.0.2.12
+  #  port: 7497
+  #  auth: legacy

@@ -130,8 +130,8 @@ def fresh_server(tmp_path: Path) -> Iterator[str]:
 
 @pytest.fixture
 def misconfigured_server(tmp_path: Path) -> Iterator[str]:
-    """The two simulated devices plus `cabinet`, which names a platform v1 doesn't support."""
-    s = Server(tmp_path, extra_entry="- {name: cabinet, label: Cabinet, host: 192.0.2.15, platform: batocera}")
+    """The two simulated devices plus `cabinet`, which names a platform Cartridge doesn't know."""
+    s = Server(tmp_path, extra_entry="- {name: cabinet, label: Cabinet, host: 192.0.2.15, platform: retropie}")
     yield s.url
     s.stop()
 
