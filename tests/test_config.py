@@ -197,3 +197,69 @@ def test_blank_label_and_model_fall_back(tmp_path: Path, blank: str) -> None:
     text = f"devices:\n  - {{name: x, host: example.com, label: {blank}, model: {blank}}}\n"
     (dev,) = load_devices(write(tmp_path, text)).devices
     assert (dev.label, dev.model) == ("x", "")
+
+
+HOOK_URL = "https://hub.example.com/api/webhook/abc123-secret"
+
+
+def hook_entry(block: str) -> str:
+    return f"devices:\n  - name: x\n    label: Den\n    host: example.com\n    pre_launch:\n{block}\n"
+
+
+def test_pre_launch_valid_block(tmp_path: Path) -> None:
+    block = f"      url: {HOOK_URL}\n      wait_seconds: 2.5\n      on_failure: abort"
+    (dev,) = load_devices(write(tmp_path, hook_entry(block))).devices
+    assert dev.pre_launch is not None
+    assert (dev.pre_launch.url, dev.pre_launch.wait_seconds, dev.pre_launch.on_failure) == (HOOK_URL, 2.5, "abort")
+    assert "abc123-secret" not in repr(dev) and "abc123-secret" not in repr(dev.pre_launch)
+
+
+def test_pre_launch_defaults_and_absent(tmp_path: Path) -> None:
+    (dev,) = load_devices(write(tmp_path, hook_entry("      url: http://192.0.2.30:8123/hook"))).devices
+    assert dev.pre_launch is not None
+    assert (dev.pre_launch.wait_seconds, dev.pre_launch.on_failure) == (0, "continue")
+    (plain,) = load_devices(write(tmp_path, "devices:\n  - {name: x, host: example.com}\n")).devices
+    assert plain.pre_launch is None
+    (null,) = load_devices(write(tmp_path, "devices:\n  - {name: x, host: example.com, pre_launch: null}\n")).devices
+    assert null.pre_launch is None
+
+
+@pytest.mark.parametrize(
+    ("block", "needle"),
+    [
+        ("      url: ftp://hub.example.com/abc123-secret", "http:// or https://"),
+        ("      url: file:///etc/abc123-secret", "http:// or https://"),
+        ("      url: https:///abc123-secret", "valid host"),
+        ("      url: https://bad host!/abc123-secret", "valid host"),
+        ("      url: https://hub.example.com:99999/abc123-secret", "valid host"),
+        ("      wait_seconds: 1", "needs a url"),
+        ("      url: 42", "needs a url"),
+        (f"      url: {HOOK_URL}\n      wait_seconds: 31", "from 0 to 30"),
+        (f"      url: {HOOK_URL}\n      wait_seconds: -1", "from 0 to 30"),
+        (f"      url: {HOOK_URL}\n      wait_seconds: soon", "from 0 to 30"),
+        (f"      url: {HOOK_URL}\n      wait_seconds: true", "from 0 to 30"),
+        (f"      url: {HOOK_URL}\n      wait_seconds: .nan", "from 0 to 30"),
+        (f"      url: {HOOK_URL}\n      on_failure: retry-abc123-secret", "continue or abort"),
+        (f"      url: {HOOK_URL}\n      headers: {{X-Key: abc123-secret}}", "(headers)"),
+        (f"      url: {HOOK_URL}\n      {HOOK_URL}: 1", "(1 unknown keys)"),
+        (f"      - {HOOK_URL}", "must be a mapping"),
+    ],
+)
+def test_pre_launch_bad_block_is_a_problem_that_quotes_no_value(tmp_path: Path, block: str, needle: str) -> None:
+    text = hook_entry(block) + "  - {name: office, host: 192.0.2.11}\n"
+    result = load_devices(write(tmp_path, text))
+    assert [d.name for d in result.devices] == ["office"]  # the other device still loads
+    (problem,) = result.problems
+    assert problem.name == "x" and problem.label == "Den"
+    assert problem.sentence.startswith("Den: pre_launch")
+    assert needle in problem.sentence
+    assert "abc123-secret" not in problem.sentence and "hub.example.com" not in problem.sentence
+
+
+def test_bad_yaml_error_does_not_quote_the_line(tmp_path: Path) -> None:
+    text = f"devices:\n  - name: x\n    pre_launch: {{url: {HOOK_URL}\n"
+    with pytest.raises(ConfigError) as caught:
+        load_devices(write(tmp_path, text))
+    message = str(caught.value)
+    assert "isn't valid YAML at line" in message
+    assert "abc123-secret" not in message

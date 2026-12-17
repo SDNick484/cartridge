@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import urllib.parse
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -21,6 +22,18 @@ HOST_RE = re.compile(
     r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
 )
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+PRE_LAUNCH_KEYS = ("url", "wait_seconds", "on_failure")
+PRE_LAUNCH_MAX_WAIT = 30
+_KEY_RE = re.compile(r"^[a-z_]{1,32}$")  # an unknown key is named in the sentence only if it looks like a key
+
+
+@dataclass(frozen=True)
+class PreLaunchHook:
+    """The optional webhook sent before a launch (spec 7.3). The URL is a credential: it is kept out of repr."""
+
+    url: str = field(repr=False)
+    wait_seconds: float = 0
+    on_failure: Literal["continue", "abort"] = "continue"
 
 
 @dataclass(frozen=True)
@@ -34,6 +47,7 @@ class DeviceConfig:
     port: int = 7497
     auth: Literal["legacy"] = "legacy"
     strip_prefixes: tuple[str, ...] = ()
+    pre_launch: PreLaunchHook | None = None
 
 
 @dataclass(frozen=True)
@@ -188,6 +202,47 @@ def _text(value: object) -> str:
     return "" if value is None else str(value).strip()
 
 
+def _hook_url_ok(url: str) -> bool:
+    if not url.isprintable() or any(c.isspace() for c in url):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port  # raises ValueError for a port that isn't a number in 0-65535
+    except ValueError:
+        return False
+    host = parts.hostname
+    return parts.scheme in ("http", "https") and port != 0 and host is not None and _valid_host(host)
+
+
+def _check_pre_launch(label: str, raw: object) -> tuple[PreLaunchHook | None, list[str]]:
+    """Validate the optional pre_launch block. No sentence ever quotes the URL or a value: they may be secret."""
+    if raw is None:
+        return None, []
+    if not isinstance(raw, dict):
+        return None, [f"{label}: pre_launch must be a mapping with url, and optionally wait_seconds and on_failure."]
+    errs: list[str] = []
+    unknown = [k for k in raw if k not in PRE_LAUNCH_KEYS]
+    if unknown:
+        named = sorted(k for k in unknown if isinstance(k, str) and _KEY_RE.fullmatch(k))
+        what = ", ".join(named) if len(named) == len(unknown) else f"{len(unknown)} unknown keys"
+        errs.append(f"{label}: pre_launch has settings it doesn't know ({what}); use url, wait_seconds and on_failure.")
+    url = raw.get("url")
+    if not isinstance(url, str) or not url.strip():
+        errs.append(f"{label}: pre_launch needs a url starting with http:// or https://.")
+    elif not _hook_url_ok(url.strip()):
+        errs.append(f"{label}: pre_launch url must be an http:// or https:// URL with a valid host.")
+    wait = raw.get("wait_seconds", 0)
+    if isinstance(wait, bool) or not isinstance(wait, int | float) or not 0 <= wait <= PRE_LAUNCH_MAX_WAIT:
+        errs.append(f"{label}: pre_launch wait_seconds must be a number from 0 to {PRE_LAUNCH_MAX_WAIT}.")
+    on_failure = raw.get("on_failure", "continue")
+    if on_failure not in ("continue", "abort"):
+        errs.append(f"{label}: pre_launch on_failure must be continue or abort.")
+    if errs:
+        return None, errs
+    assert isinstance(url, str)
+    return PreLaunchHook(url=url.strip(), wait_seconds=float(wait), on_failure=on_failure), []
+
+
 def _check_entry(label: str, raw: dict[str, Any], seen: set[str]) -> tuple[DeviceConfig | None, list[str], str | None]:
     """Return (device if clean, sentences, name if valid and unique)."""
     errs: list[str] = []
@@ -228,6 +283,9 @@ def _check_entry(label: str, raw: dict[str, Any], seen: set[str]) -> tuple[Devic
         errs.append(f"{label}: strip_prefixes must be a list of absolute paths starting with /.")
         prefixes = []
 
+    pre_launch, hook_errs = _check_pre_launch(label, raw.get("pre_launch"))
+    errs.extend(hook_errs)
+
     label_text = _text(raw.get("label")) or name
     model = _text(raw.get("model"))
     if errs or good_name is None:
@@ -243,6 +301,7 @@ def _check_entry(label: str, raw: dict[str, Any], seen: set[str]) -> tuple[Devic
             port=port,
             auth="legacy",
             strip_prefixes=tuple(prefixes),
+            pre_launch=pre_launch,
         ),
         errs,
         good_name,
@@ -259,7 +318,11 @@ def load_devices(path: Path) -> Devices:
     try:
         doc = yaml.safe_load(text)
     except yaml.YAMLError as e:
-        raise ConfigError(f"The device file {path} isn't valid YAML: {e}") from e
+        # Not str(e): its snippet quotes the offending line, which may hold a pre-launch URL (a credential).
+        mark = getattr(e, "problem_mark", None)
+        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark is not None else ""
+        problem = getattr(e, "problem", None) or "it couldn't be parsed"
+        raise ConfigError(f"The device file {path} isn't valid YAML{where}: {problem}.") from None
     entries = doc.get("devices") if isinstance(doc, dict) else None
     if not isinstance(entries, list):
         raise ConfigError(f"The device file {path} needs a top-level 'devices:' list.")

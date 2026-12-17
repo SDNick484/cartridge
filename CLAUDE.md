@@ -19,12 +19,14 @@ Zaparoo Core, shows it as a cover-art grid, and launches games on a chosen devic
 - `catalog.py`: library sync per device; present flags.
 - `art.py`: artwork lookup, cache and placeholder tiles.
 - `launch.py`: launch validation order and rate limits.
+- `hook.py`: the optional per-device pre-launch webhook (`HookSender`); keeps its URL out of logs.
 - `access.py`: Cloudflare Access JWT verification for the remote app.
 - `core.py`: composes the core and runs background loops (syncs, history ingest, event fan-out).
 - `cli.py`: `cartridge serve | check | sync | simulate`.
 - `targets/`: `base.py` (`LaunchTarget`), `zaparoo.py` (the Zaparoo target).
 - `web/`: `common.py` (shared routes and helpers), `dto.py` (the TypedDict DTOs), `lan.py`, `remote.py`.
 - `sim/`: `fake_zaparoo.py`, `harness.py`, `fixtures/*.json` (hardware-free simulator).
+- `sim/hook_receiver.py`: a local pre-launch hook receiver for `cartridge simulate --pre-launch-hook`.
 - `static/`: browser UI (plain ES modules, no build step; `dom.js` DOM helpers, `sheet.js` launch sheet) and the bundled font.
 - `logsafe.py`, `tasks.py`, `ratelimit.py`, `feedback.py`: synced from mcp-server-shared, never edited
   (`feedback.py` is carried unregistered: nothing uses it).
@@ -38,6 +40,8 @@ Outside `src/`: `tests/helpers.py` (shared test helpers), `tests/e2e/` (Playwrig
 - Devices come only from config and are addressed only by name. Never guess a device: the server always requires
   `device`.
 - Launch validation follows the order in spec 7.3, with zero device calls on rejection.
+- The pre-launch hook (spec 7.3, 9.9) fires only after every check passed, before the first device call, and never on a
+  rejection. Its URL is a credential: never logged, never in a DTO, result or error, and never reachable from the browser.
 - Zaparoo allow-list is exactly `version, media, media.search, media.meta, media.image, media.active, media.history,
   systems, launchers, run, stop`. `test_safety` pins it; widening it is a spec change. Never `unsafe` or `media.generate`.
 - The remote app has no write routes and fails closed on Access (spec 9.4): Cartridge refuses to start (the whole

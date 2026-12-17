@@ -1,8 +1,10 @@
 import asyncio
+import json
 import os
 import signal
 import socket
 import sys
+import uuid
 from pathlib import Path
 
 import httpx
@@ -12,6 +14,7 @@ import yaml
 from cartridge.cli import main
 from cartridge.db import Database
 from cartridge.sim.harness import Simulation
+from cartridge.sim.hook_receiver import HookReceiver
 
 pytestmark = pytest.mark.anyio
 
@@ -209,3 +212,67 @@ async def test_simulate_fakes_only_prints_path_and_waits(tmp_path: Path) -> None
         if proc.returncode is None:
             proc.kill()
             await proc.wait()
+
+
+async def test_simulate_pre_launch_hook_prints_each_event(tmp_path: Path) -> None:
+    port = free_port()
+    proc = await start_cli(
+        "simulate",
+        "--pre-launch-hook",
+        "--dir",
+        str(tmp_path / "sim"),
+        "--lan-bind",
+        f"127.0.0.1:{port}",
+        env=cli_env(tmp_path, ART_ONLINE="0"),
+    )
+    try:
+        assert proc.stdout is not None
+        banner = await asyncio.wait_for(proc.stdout.readline(), 10)
+        assert banner.decode().startswith("Cartridge simulator:")
+        note = (await asyncio.wait_for(proc.stdout.readline(), 10)).decode()
+        assert "Pre-launch hook" in note and "family-room" in note
+        devices = yaml.safe_load((tmp_path / "sim" / "devices.yaml").read_text())["devices"]
+        hooked = {d["name"]: d.get("pre_launch") for d in devices}
+        assert hooked["office"] is None and hooked["family-room"]["url"].startswith("http://127.0.0.1:")
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as client:
+            games: list[dict[str, str]] = []
+            for _ in range(200):
+                try:
+                    games = (await client.get("/api/games?device=family-room")).json()["games"]
+                except (httpx.TransportError, KeyError, ValueError):
+                    games = []
+                if games:
+                    break
+                await asyncio.sleep(0.05)
+            game = games[0]
+            body = {"device": "family-room", "game": game["id"], "replace": True, "request_id": str(uuid.uuid4())}
+            r = await client.post("/api/launch", json=body, headers={"X-Cartridge": "1"})
+            assert r.status_code == 200 and "note" not in r.json()
+        line = (await asyncio.wait_for(proc.stdout.readline(), 10)).decode()
+        assert line.startswith("pre-launch hook: ")
+        event = json.loads(line.removeprefix("pre-launch hook: "))
+        assert event["event"] == "pre_launch" and event["device"] == "family-room"
+        assert event["game"]["title"] == game["title"]
+        proc.send_signal(signal.SIGTERM)
+        assert await asyncio.wait_for(proc.wait(), 8) == 0
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+
+
+async def test_check_validates_pre_launch_but_never_calls_it(sim: Simulation, tmp_path: Path) -> None:
+    receiver = HookReceiver(on_event=lambda _event: None)
+    await receiver.start()
+    try:
+        sim.pre_launch["family-room"] = {"url": receiver.url, "wait_seconds": 1}
+        sim.pre_launch["office"] = {"url": "ftp://hub.example.com/check-secret", "on_failure": "abort"}
+        path = sim.write_devices(tmp_path / "devices.yaml")
+        code, out, err = await run_cli("check", env=cli_env(tmp_path, REMOTE_ENABLED="0", DEVICES_FILE=str(path)))
+        assert code == 1
+        assert "pre_launch url must be an http:// or https:// URL" in out
+        assert "family-room: online" in out
+        assert receiver.events == []
+        assert receiver.path not in out + err and "check-secret" not in out + err
+    finally:
+        await receiver.stop()

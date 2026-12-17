@@ -55,6 +55,8 @@ Validation: `name` is 1 to 32 characters from `a-z0-9-` and unique; `host` is an
 
 **`strip_prefixes`** is optional, a list of absolute path prefixes. Game identity is the system plus the path inside the system folder, so two MiSTers that share one library match up. Normally Zaparoo reports that relative path itself. If it doesn't, or your devices mount the same share at different places, list the prefixes. The longest matching prefix is removed from each absolute path, then the first remaining segment (the system folder) is dropped, so with `strip_prefixes: [/media/fat/games]` the path `/media/fat/games/SNES/a.sfc` gives `a.sfc`, and `/userdata/roms/snes/a.sfc` gives the same with `[/userdata/roms]`. When set, it overrides the relative path Zaparoo reports.
 
+**`pre_launch`** is optional: a webhook Cartridge calls just before each launch on that device. See [Pre-launch hook](#pre-launch-hook).
+
 **`LAN_HOSTS`** (a setting, below) is a guard against DNS rebinding: the LAN app answers only requests whose `Host` header is on its allow-list, ignoring case and port. With a wildcard bind (`0.0.0.0`) the default list includes `localhost`, the machine's own addresses and its hostname (also as `<hostname>.local`), so `http://192.0.2.20:8770/` and `http://cartridge.local:8770/` just work. With a specific bind address the list is that address plus the same names. If you reach Cartridge by any other name (a DNS alias, a reverse proxy name on your LAN), set `LAN_HOSTS` to a comma-separated list of every name you use, for example `LAN_HOSTS=cartridge.lan,192.0.2.20`. Setting it replaces the default list.
 
 ## Deploy on Alpine
@@ -144,9 +146,53 @@ Covers are looked up in this order and cached under `DATA_DIR/art`:
 
 A miss is remembered for 7 days so a missing title doesn't cost a request on every page view. Set `ART_ONLINE=0` to turn off the online sources (the libretro one) entirely. There is no ScreenScraper support and Cartridge needs no API key.
 
+## Pre-launch hook
+
+Launching from a phone is only half the job when the TV is on another input. A device can have one optional webhook that Cartridge calls just before it starts a game there, so your own automation (a home automation hub, a script) can switch the screen and audio to that device first. Cartridge knows nothing about TVs, receivers or hubs; it sends one request and waits for the answer.
+
+```yaml
+devices:
+  - name: family-room
+    # ...
+    pre_launch:
+      url: https://hub.example.com/api/webhook/abc123   # http or https only
+      wait_seconds: 0        # 0 to 30: pause after the hook answers, before the game starts
+      on_failure: continue   # continue | abort
+```
+
+**When it fires.** Once per launch, after every check of the launch has passed (the device is configured, online, has the game and its core, isn't rate limited or busy, and a running game was confirmed for replacing) and before Cartridge sends the device anything, so before it stops a running game too. A refused launch sends nothing. Return to menu and sync never send it.
+
+**The request.** `POST` with `User-Agent: cartridge/<version>` and this JSON body:
+
+```json
+{"event": "pre_launch", "device": "family-room", "label": "Family Room",
+ "game": {"title": "Super Metroid", "system_id": "SNES", "system_name": "Super Nintendo"}}
+```
+
+No path, ROM file, media id or device address is sent. Any 2xx answer is success; Cartridge doesn't read the response body. The request has a 5 second total timeout, and redirects aren't followed (a 3xx counts as a failure). Cartridge doesn't use a proxy from the environment for it.
+
+**When it fails** (timeout, connection refused, a non-2xx answer or a redirect):
+
+- `on_failure: continue` (the default): the game starts anyway, and the phone shows "Started Super Metroid on Family Room, but the pre-launch hook did not answer."
+- `on_failure: abort`: the launch is refused with a message saying so, and the device isn't touched.
+
+`wait_seconds` applies only after a successful answer. There are no retries.
+
+**Keep the URL secret.** A webhook URL usually works as a password. It lives only in `devices.yaml`, which the installer makes `root:cartridge` 0640. Cartridge never logs it (log lines name the device and the outcome, such as `family-room: pre-launch hook answered 200.`), never puts it in an error or a response, and no request from a browser can see or change it. `cartridge check` validates the block but never calls the URL; a bad block marks that device misconfigured with a sentence saying what to fix, without quoting the URL.
+
+**Receiving it.** Anything that accepts an HTTP POST works. For example, a small receiver at `hub.example.com` might switch inputs based on `device`:
+
+```sh
+curl -X POST https://hub.example.com/api/webhook/abc123 \
+  -H 'Content-Type: application/json' \
+  -d '{"event": "pre_launch", "device": "family-room", "label": "Family Room", "game": {"title": "Test", "system_id": "SNES", "system_name": "Super Nintendo"}}'
+```
+
+Use that to test your receiver by hand; with `cartridge simulate --pre-launch-hook` you can watch the events Cartridge sends without a hub.
+
 ## Home Assistant
 
-Cartridge publishes nothing to MQTT or Home Assistant. To track what each MiSTer plays in Home Assistant, run `mcp-server-misterfpga track` (the `mcp-server-misterfpga` project), which publishes now-playing and session history over MQTT.
+Cartridge publishes nothing to MQTT or Home Assistant itself; its only outbound call to your own systems is the optional, off by default [pre-launch hook](#pre-launch-hook), which any webhook receiver (Home Assistant's included) can take. To track what each MiSTer plays in Home Assistant, run `mcp-server-misterfpga track` (the `mcp-server-misterfpga` project), which publishes now-playing and session history over MQTT.
 
 ## Troubleshooting
 
@@ -163,6 +209,7 @@ The service log (`/var/log/cartridge/cartridge.log`) timestamps every line in UT
 | A sync failed (error on the card) | The previous data is kept; nothing is marked missing from a failed run. Fix the cause (usually the device dropped off the network) and press **Sync now**, or run `cartridge sync` as the service user. Sync now is limited to once a minute per device. |
 | A cover is a generated tile | No art was found. Check `ART_ONLINE`, or put art on the share for Zaparoo to serve. Misses are retried after 7 days. |
 | The remote app answers 403 to everything but `/healthz` | The Access assertion is missing or doesn't match: check `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` and `REMOTE_ALLOWED_EMAILS`. With `REMOTE_ENABLED=1` and no Access settings Cartridge won't start at all. |
+| A toast says "...but the pre-launch hook did not answer", or a launch is refused because of it | The device's `pre_launch` URL didn't answer with a 2xx within 5 seconds. The service log has a line such as `family-room: pre-launch hook failed: timed out; launching anyway.` Check the receiver is up and reachable from the Cartridge host. |
 | The LAN app answers 403 | Either the request came through a proxy or tunnel (the LAN port must never be a tunnel target), or you used a name that isn't in `LAN_HOSTS`. Add it. |
 | `/healthz` reports not ready, or `check` says the database can't be used | `check` names the file. Make sure `DATA_DIR` is writable by the service user. If the database is corrupt, delete it; Cartridge rebuilds it on the next sync (favorites are lost). |
 | The service won't start | `cat /var/log/cartridge/cartridge.log`, or run `su -s /bin/sh cartridge -c /opt/cartridge/run.sh` to see the message in the foreground. Configuration problems are printed as sentences. |
@@ -193,6 +240,7 @@ cartridge simulate        # two simulated MiSTers and a server at http://127.0.0
 ```
 
 `simulate` starts two fake Zaparoo devices (`family-room` and `office`) with a small generated library and a server pointed at them. Options: `--dir <path>` for where it keeps its files (default `./sim-data`), `--lan-bind HOST:PORT`, and `--fakes-only` to start only the fake devices and print the path of their `devices.yaml`. It never touches a real device. Set `ART_ONLINE=0` to keep it off the internet.
+`--pre-launch-hook` gives `family-room` a [pre-launch hook](#pre-launch-hook) pointed at a tiny local receiver that prints each event it gets.
 
 For development, see [CLAUDE.md](CLAUDE.md): the verification gate is `python -m pytest && python -m ruff check . && python -m ruff format --check . && python -m mypy && python scripts/check_js.py`, and browser smoke tests run with `python -m pytest -m e2e`.
 
