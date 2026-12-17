@@ -172,6 +172,8 @@ Each unit has one job and is testable alone.
 | `access.py` | Cloudflare Access JWT verification (ASGI middleware). Local copy pending the shared promotion | pyjwt[crypto] |
 | `logsafe.py`, `tasks.py`, `ratelimit.py` | From `mcp-server-shared` via `scripts/sync_shared.py` + `shared.lock`; **never edited here** | — |
 | `cli.py` | `serve` (default), `check` (config + reach each device + share mount), `sync`, `art-refresh`, `simulate` | — |
+| `__main__.py` | `python -m cartridge`, the way the service starts (§14): never the console script | cli |
+| `release.py` | The running commit: `COMMIT` beside the venv (`sys.prefix`), for the LAN `/healthz` (§9.5) | stdlib |
 | `sim/` | `FakeZaparoo` (aiohttp server speaking real JSON-RPC), fixtures, `Simulation` harness; used by tests **and** `cartridge simulate` | aiohttp |
 | `sim/hook_receiver.py` | `HookReceiver`: a local pre-launch hook receiver for `cartridge simulate --pre-launch-hook`, printing each event | aiohttp |
 | `static/` | `index.html`, ES-module JS (`app.js`, `api.js`, `grid.js`, `devices.js`, `focus.js`), `style.css`, bundled font | — |
@@ -539,6 +541,9 @@ sync, at concurrency 2.
    - The app **refuses to start** when `REMOTE_ENABLED=1` and the Access settings are
      missing.
    - `/healthz` is answered before auth, with no data.
+   - It never reports the running commit. That answer is reachable from the internet with no
+     login, and the commit would tell anyone which code, and so which known bugs, a host runs.
+     The commit is on the LAN `/healthz` only (§9.5), where the deployer reads it.
    - Bind defaults to `127.0.0.1`. If cloudflared runs elsewhere on the LAN, the bind is set
      to the CT's address, and the JWT is the gate.
 5. **The LAN app** (unauthenticated by design):
@@ -551,6 +556,15 @@ sync, at concurrency 2.
      `X-Cartridge: 1`, and an `Origin` that is absent or matches an allowed host. Together
      these block cross-site POSTs from other pages on a phone.
    - No CORS headers are ever sent.
+   - **`/healthz`** answers `{"status": "ok"}` (200) or `{"status": "not_ready"}` (503), plus
+     `"commit"` on both: the full 40-character SHA on the first line of the `COMMIT` file beside
+     the running venv (found from `sys.prefix`, resolved once at start, so a process keeps naming
+     the release it started from; the file itself is read on every request). The key is left out
+     when the file is missing or isn't exactly 40 lowercase hex digits. ha-deploy's release mode
+     compares it with the commit it deployed, over `http://127.0.0.1:<LAN port>/healthz`, so the
+     default Host allow-list includes `127.0.0.1` and a custom `LAN_HOSTS` must too (§14). The LAN
+     app is reachable only on the LAN and already serves everything without a login, so the commit
+     tells nobody there more than they could see.
 6. **Rate limits.**
    - Launch and menu share a bucket per device (§7.3).
    - Sync now: one in flight per device, and at most once a minute.
@@ -751,6 +765,20 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
     `smoke-test.sh`, which starts the app against `simulate` and curls both apps.
   - Paths: config in `/etc/conf.d/cartridge` (0640) and `/etc/cartridge/devices.yaml`;
     state in `/var/lib/cartridge` (0700).
+  - `install.sh` stamps the installed commit in `/opt/cartridge/COMMIT` through the shared
+    `deploy/alpine/commit.sh` (never edited here). `run.sh` loads `/etc/conf.d/cartridge` and
+    execs `python -m cartridge` from the venv beside its own resolved path.
+- **Release mode (ha-deploy, `docs/contract.md` in that repo):** `deploy/app.toml` (schema 1:
+  user and service `cartridge`, `python3`, data `/var/lib/cartridge` with `art/` left out of
+  snapshots, no `migrate` because the database migrates at start), `deploy/release/build.sh`
+  (unprivileged, from a read-only export; a `venv --copies` plus `run.sh`, nothing that links
+  outside the tree, no `COMMIT`), and releases in `/opt/cartridge/releases/<sha>` behind
+  `/opt/cartridge/current`. One `cartridge.initd` serves both layouts: it runs
+  `/opt/cartridge/current/run.sh` when that exists, else `/opt/cartridge/run.sh`. The CI job
+  `release` runs `deploy/release/rehearse.sh`: a plain install with markers in the settings,
+  devices and data, then an adopt, a deploy, and a deploy that cannot start and is rolled back,
+  with ha-deploy pinned to a commit. Its config is `install.sh`'s examples: devices at
+  documentation addresses that never answer, which `/healthz` doesn't depend on.
 - **Tunnel:** cloudflared ingress `games.example.com → http://<ct>:8771`, behind an Access
   application. The README covers the cloudflared and Access steps generically. **The LAN
   port is never a tunnel target.**

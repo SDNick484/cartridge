@@ -60,6 +60,18 @@ jobs:
       - uses: actions/checkout@v7
       - run: docker run --rm -v "$PWD:/src:ro" python:3.12-alpine sh /src/deploy/alpine/smoke-test.sh
 
+  # ha-deploy's release mode (deploy/app.toml), rehearsed with the real deployer at a pinned commit, in
+  # the Alpine release of the deploy host: a plain install, then an adopt, a deploy, and a deploy that
+  # cannot start and is rolled back (deploy/release/rehearse.sh). The deployer only deploys commits
+  # whose checks passed, and the registry names this job, so it keeps a broken build or init script
+  # off the host.
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker run --rm -v "$PWD:/src:ro" alpine:3.24 sh /src/deploy/release/rehearse.sh
+
   # The files shared with the sibling servers (shared.lock, scripts/sync_shared.py) must
   # match mcp-server-shared, the source of truth. On pushes and PRs: at the locked commit,
   # so a copy edited here fails, and a PR is never judged on changes made elsewhere. On the

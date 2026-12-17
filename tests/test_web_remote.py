@@ -2,6 +2,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -102,6 +103,18 @@ async def test_config_is_remote_mode(remote: httpx.AsyncClient) -> None:
 async def test_healthz_needs_no_jwt(remote: httpx.AsyncClient) -> None:
     r = await remote.get("/healthz")
     assert r.status_code == 200 and r.json() == {"status": "ok"}
+
+
+async def test_healthz_never_reports_a_commit(core: Core, release_tree: Path) -> None:
+    """The remote /healthz is answered before Access, so it says nothing more, even with a COMMIT (spec 9.4)."""
+    (release_tree / "COMMIT").write_text("0123456789abcdef0123456789abcdef01234567\nexample/cartridge\n")
+    app = build_remote_app(core, make_verifier())
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://games.example.com") as client:
+        assert (await client.get("/healthz")).json() == {"status": "ok"}
+        assert (await client.get("/healthz", headers=jwt_header())).json() == {"status": "ok"}
+        core.db.close()
+        r = await client.get("/healthz")
+    assert r.status_code == 503 and r.json() == {"status": "not_ready"}
 
 
 async def test_healthz_not_ready(core: Core) -> None:

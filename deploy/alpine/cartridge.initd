@@ -1,5 +1,6 @@
 #!/sbin/openrc-run
-# OpenRC service for Cartridge, e.g. in an Alpine LXC. Installed as /etc/init.d/cartridge by install.sh.
+# OpenRC service for Cartridge, e.g. in an Alpine LXC. Installed as /etc/init.d/cartridge by install.sh,
+# and by ha-deploy's release mode (deploy/app.toml names it).
 # Settings live in /etc/conf.d/cartridge, which run.sh loads (so they reach the process whatever
 # OpenRC does with its own environment); devices in /etc/cartridge/devices.yaml; state in /var/lib/cartridge.
 
@@ -8,7 +9,14 @@ description="Cartridge: browser game launcher for MiSTer FPGA devices"
 
 # supervise-daemon restarts the server if it exits (respawn_* below).
 supervisor="supervise-daemon"
-command="/opt/cartridge/run.sh"
+# run.sh loads /etc/conf.d/cartridge, then execs `python -m cartridge serve` from the venv beside it.
+# Under ha-deploy's release mode the code is the release /opt/cartridge/current points at; after a
+# plain install.sh it is in /opt/cartridge itself.
+if [ -x /opt/cartridge/current/run.sh ]; then
+	command="/opt/cartridge/current/run.sh"
+else
+	command="/opt/cartridge/run.sh"
+fi
 command_user="cartridge:cartridge"
 directory="/var/lib/cartridge"
 output_log="/var/log/cartridge/cartridge.log"

@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from cartridge.catalog import Catalog
-from cartridge.config import load_devices
+from cartridge.config import load_devices, load_settings
 from cartridge.core import Core
 from cartridge.ids import game_id
 from cartridge.registry import DeviceRegistry
@@ -386,6 +386,83 @@ async def test_healthz_not_ready_when_db_closed(lan: httpx.AsyncClient, core: Co
     core.db.close()
     r = await lan.get("/healthz")
     assert r.status_code == 503 and r.json() == {"status": "not_ready"}
+
+
+SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+async def healthz_in(core: Core, host: str = "cartridge.local") -> httpx.Response:
+    """GET /healthz on a LAN app built now, so it finds COMMIT from the current interpreter prefix."""
+    app = build_lan_app(core, HOSTS)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url=f"http://{host}") as client:
+        return await client.get("/healthz")
+
+
+async def test_healthz_reports_the_release_commit(core: Core, release_tree: Path) -> None:
+    (release_tree / "COMMIT").write_text(f"{SHA}\nexample/cartridge\n")
+    r = await healthz_in(core)
+    assert r.status_code == 200 and r.json() == {"status": "ok", "commit": SHA}
+
+
+async def test_healthz_reads_commit_on_every_request(core: Core, release_tree: Path) -> None:
+    app = build_lan_app(core, HOSTS)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://cartridge.local") as client:
+        assert "commit" not in (await client.get("/healthz")).json()
+        (release_tree / "COMMIT").write_text(f"{SHA}\n")
+        assert (await client.get("/healthz")).json()["commit"] == SHA
+        other = "f" * 40
+        (release_tree / "COMMIT").write_text(f"{other}\nexample/cartridge\n")
+        assert (await client.get("/healthz")).json()["commit"] == other
+
+
+async def test_healthz_without_commit_file(core: Core, release_tree: Path) -> None:
+    r = await healthz_in(core)
+    assert r.status_code == 200 and r.json() == {"status": "ok"}
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"",
+        SHA[:7].encode() + b"\n",  # short SHAs aren't reported
+        SHA.upper().encode() + b"\n",
+        SHA.encode() + b"0\n",
+        b"\n" + SHA.encode() + b"\n",
+        b" " + SHA.encode() + b"\n",
+        SHA.encode() + b"\r\n",
+        b"\xff" * 40 + b"\n",
+        SHA.encode() + b"\n" + b"x" * 1024,  # oversized: the wrong file
+    ],
+)
+async def test_healthz_ignores_malformed_commit(core: Core, release_tree: Path, content: bytes) -> None:
+    (release_tree / "COMMIT").write_bytes(content)
+    r = await healthz_in(core)
+    assert r.status_code == 200 and r.json() == {"status": "ok"}
+
+
+async def test_healthz_ignores_a_commit_directory(core: Core, release_tree: Path) -> None:
+    (release_tree / "COMMIT").mkdir()
+    r = await healthz_in(core)
+    assert r.status_code == 200 and r.json() == {"status": "ok"}
+
+
+async def test_healthz_not_ready_still_reports_commit(core: Core, release_tree: Path) -> None:
+    (release_tree / "COMMIT").write_text(f"{SHA}\nexample/cartridge\n")
+    core.db.close()
+    r = await healthz_in(core)
+    assert r.status_code == 503 and r.json() == {"status": "not_ready", "commit": SHA}
+
+
+@pytest.mark.parametrize("bind", [None, "0.0.0.0:8770", "[::]:8770", "127.0.0.1:8770", "192.0.2.5:8771"])
+async def test_loopback_host_passes_default_lan_hosts(core: Core, bind: str | None) -> None:
+    """ha-deploy calls http://127.0.0.1:<port>/healthz directly; the default allow-list must let it in."""
+    settings = load_settings({"REMOTE_ENABLED": "0", **({"LAN_BIND": bind} if bind else {})})
+    assert settings.lan_hosts is None
+    assert settings.lan_bind[0] in ("0.0.0.0", "::", "127.0.0.1", "192.0.2.5")
+    app = build_lan_app(core, default_lan_hosts(settings.lan_bind[0]))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://x") as client:
+        r = await client.get("/healthz", headers={"Host": f"127.0.0.1:{settings.lan_bind[1]}"})
+    assert r.status_code == 200 and r.json()["status"] == "ok"
 
 
 # -- writes ---------------------------------------------------------------------------------------
