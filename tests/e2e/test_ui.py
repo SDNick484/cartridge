@@ -528,7 +528,7 @@ def test_stats_and_continue_playing_by_keyboard_in_tv_mode(server: str, open_pag
 def test_ribbon_pins_systems_and_others_lists_the_rest(ribbon_server: str, open_page: OpenPage) -> None:
     page = open_page(ribbon_server + "/?tv=1", 1920, 1080)
     expect(tiles(page).first).to_be_visible()
-    keys = [c.get_attribute("data-key") for c in page.locator(".chip").all()]
+    keys = [c.get_attribute("data-key") for c in page.locator("#chips .chip").all()]  # the ribbon only
     assert keys == ["all", "favorites", "recent", "system:Genesis", "system:SNES", "others"]  # ribbon order, not A-Z
     expect(chip(page, "others")).to_have_text("Others")
     page.wait_for_load_state("networkidle")
