@@ -88,6 +88,10 @@ export async function loadChips() {
 }
 
 function chooseView(key) {
+  if (key === view) {
+    if (key === "all") return;
+    key = "all"; // a pressed chip releases when pressed again
+  }
   view = key;
   for (const chip of ui.chips.children) chip.setAttribute("aria-pressed", String(chip.dataset.key === key));
   reload();
