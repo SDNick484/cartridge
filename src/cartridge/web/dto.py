@@ -8,7 +8,17 @@ from __future__ import annotations
 from typing import Literal, TypedDict
 
 from cartridge import __version__
-from cartridge.catalog import Availability, GameItem, PlayedItem, RecentItem, Stats, SyncState, SystemItem
+from cartridge.catalog import (
+    Availability,
+    GameItem,
+    GamePlay,
+    PlayDevice,
+    PlayedItem,
+    RecentItem,
+    Stats,
+    SyncState,
+    SystemItem,
+)
 from cartridge.core import Core
 
 Mode = Literal["lan", "remote"]
@@ -91,6 +101,48 @@ class GameDTO(TypedDict):
     favorite: bool  # any member is a favorite
     devices: dict[str, AvailabilityDTO]  # the union over members
     variants: list[VariantDTO]  # the offered members, primary first; one entry for a game with one version
+
+
+class PlayDeviceDTO(TypedDict):
+    name: str
+    label: str
+
+
+class PlayByDeviceDTO(TypedDict):
+    name: str
+    label: str
+    seconds: int
+    last_played_at: str
+
+
+class PlayByVersionDTO(TypedDict):
+    label: str  # the version's label, never a path
+    seconds: int
+
+
+class PlaySessionDTO(TypedDict):
+    started_at: str
+    seconds: int
+    device: PlayDeviceDTO
+
+
+class PlayDTO(TypedDict):
+    last_played_at: str | None  # null when never played
+    last_device: PlayDeviceDTO | None
+    first_played_at: str | None
+    total_seconds: int
+    sessions: int
+    by_device: list[PlayByDeviceDTO]  # empty unless more than one device has sessions
+    by_version: list[PlayByVersionDTO]  # empty unless more than one version has sessions
+    recent: list[PlaySessionDTO]  # newest first, at most five
+    playing_on: str | None  # a device name while a session of this game runs
+    as_of: str | None  # set when an offline device has the game: its numbers are as of this time
+
+
+class GameDetailDTO(GameDTO):
+    """The answer for one game (`/api/games/{id}`): the tile, plus what the list leaves out."""
+
+    play: PlayDTO
 
 
 class GamePageDTO(TypedDict):
@@ -232,6 +284,34 @@ def game_dto(item: GameItem) -> GameDTO:
             for v in item.variants
         ],
     )
+
+
+def _play_device(d: PlayDevice) -> PlayDeviceDTO:
+    return PlayDeviceDTO(name=d.name, label=d.label)
+
+
+def play_dto(p: GamePlay) -> PlayDTO:
+    return PlayDTO(
+        last_played_at=p.last_played_at,
+        last_device=None if p.last_device is None else _play_device(p.last_device),
+        first_played_at=p.first_played_at,
+        total_seconds=p.total_seconds,
+        sessions=p.sessions,
+        by_device=[
+            PlayByDeviceDTO(name=d.name, label=d.label, seconds=d.seconds, last_played_at=d.last_played_at)
+            for d in p.by_device
+        ],
+        by_version=[PlayByVersionDTO(label=v.label, seconds=v.seconds) for v in p.by_version],
+        recent=[
+            PlaySessionDTO(started_at=s.started_at, seconds=s.seconds, device=_play_device(s.device)) for s in p.recent
+        ],
+        playing_on=p.playing_on,
+        as_of=p.as_of,
+    )
+
+
+def game_detail_dto(item: GameItem, play: GamePlay) -> GameDetailDTO:
+    return GameDetailDTO(**game_dto(item), play=play_dto(play))
 
 
 def recent_dto(r: RecentItem) -> RecentDTO:

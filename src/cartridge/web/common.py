@@ -30,6 +30,7 @@ from cartridge.web.dto import (
     config_dto,
     device_dto,
     devices_dto,
+    game_detail_dto,
     game_dto,
     played_dto,
     recent_dto,
@@ -223,9 +224,10 @@ def read_routes(core: Core, mode: Mode, *, ping_seconds: float = PING_SECONDS) -
     async def game(request: Request) -> Response:
         game_id = request.path_params["id"]
         item = core.catalog.game(game_id) if is_game_id(game_id) else None
-        if item is None:
+        play = None if item is None else core.catalog.play(item.id)
+        if item is None or play is None:
             raise ApiError(404, "unknown_game", "That game isn't in the catalog.")
-        return JSONResponse(game_dto(item))
+        return JSONResponse(game_detail_dto(item, play))
 
     async def recent(request: Request) -> Response:
         return JSONResponse([recent_dto(r) for r in core.catalog.recent(RECENT_LIMIT)])

@@ -26,7 +26,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from cartridge.db import Database, GameFilter, GameRow, GroupingRow, HistoryRow, PlayedTile
+from cartridge.db import Database, GameFilter, GameRow, GroupingRow, GroupPlay, HistoryRow, PlayedTile
 from cartridge.events import EventHub
 from cartridge.ids import game_id
 from cartridge.ratelimit import KeyedTokenBucket
@@ -43,6 +43,7 @@ STATS_TOP = 10  # rows in each top list
 STATS_SYSTEMS = 50
 STATS_RECENT = 10  # last sessions
 CONTINUE_LIMIT = 8  # tiles in the Continue playing row
+PLAY_RECENT = 5  # sessions listed in a game's own play history
 SYNC_NOW_BURST = 1
 SYNC_NOW_REFILL_PER_SECOND = 1 / 60
 
@@ -122,6 +123,49 @@ class Stats:
     systems: list[SystemTime]
     devices: list[DeviceTime]
     recent: list[SessionItem]
+
+
+@dataclass(frozen=True)
+class PlayDevice:
+    name: str
+    label: str
+
+
+@dataclass(frozen=True)
+class PlayOnDevice:
+    name: str
+    label: str
+    seconds: int
+    last_played_at: str
+
+
+@dataclass(frozen=True)
+class PlayOfVersion:
+    label: str  # the version's variant label (its title when it has none), never a path
+    seconds: int
+
+
+@dataclass(frozen=True)
+class PlaySession:
+    started_at: str
+    seconds: int
+    device: PlayDevice
+
+
+@dataclass(frozen=True)
+class GamePlay:
+    """One tile's play history (spec 10): every version and device summed, from what ingest stored."""
+
+    last_played_at: str | None
+    last_device: PlayDevice | None
+    first_played_at: str | None
+    total_seconds: int
+    sessions: int
+    by_device: list[PlayOnDevice]  # only when more than one device has sessions
+    by_version: list[PlayOfVersion]  # only when more than one version has sessions
+    recent: list[PlaySession]
+    playing_on: str | None  # the device name while a session of this tile runs
+    as_of: str | None  # the oldest history ingest among offline devices that have the tile: the numbers may be behind
 
 
 @dataclass(frozen=True)
@@ -451,6 +495,74 @@ class Catalog:
     def continue_playing(self, limit: int = CONTINUE_LIMIT) -> list[PlayedItem]:
         """The last distinct games played, most recent first: only tiles that can be opened and are on some device."""
         return [self._played(t) for t in self.db.played_tiles(None, "recent", limit, continuing=True)]
+
+    # -- one game's play history (spec 10) ----------------------------------------------------------
+
+    def _play_device(self, name: str) -> PlayDevice:
+        info = self.registry.info(name)
+        return PlayDevice(name, info.label if info is not None else name)  # a device since removed keeps its name
+
+    def _playing_on(self, group_key: str) -> str | None:
+        """The first device whose running game belongs to the tile: the state the device cards show, not the cache."""
+        for name in self.registry.names():
+            playing = self.resolve_now_playing(name)
+            member = self.db.game(playing.game_id) if playing is not None and playing.game_id else None
+            if member is not None and member.group_key == group_key:
+                return name
+        return None
+
+    def _play_as_of(self, group_key: str) -> str | None:
+        members = self.db.group_members([group_key])
+        on_devices = {
+            d for per in self.db.presence([m.id for m in members]).values() for d, p in per.items() if p.present
+        }
+        offline = [
+            d for d in sorted(on_devices) if self.registry.info(d) is not None and not self.registry.status(d).online
+        ]
+        stamps = [t for d in offline if (t := self.db.history_as_of(d)) is not None]
+        return min(stamps) if stamps else None
+
+    def play(self, game_id: str) -> GamePlay | None:
+        """The play history of the tile ``game_id`` belongs to, or None for a game that isn't in the catalog.
+
+        Reads only what ingest stored (and the devices' current state): no device call.
+        """
+        row = self.db.game(game_id)
+        if row is None:
+            return None
+        key = row.group_key
+        rows = self.db.group_play(key)
+        last = max(rows, key=lambda r: r.last_started, default=None)
+        devices: dict[str, list[GroupPlay]] = {}
+        versions: dict[str, int] = {}
+        for r in rows:
+            devices.setdefault(r.device, []).append(r)
+            versions[r.game_id] = versions.get(r.game_id, 0) + r.seconds
+        by_device = [
+            PlayOnDevice(d, self._play_device(d).label, sum(x.seconds for x in rs), max(x.last_started for x in rs))
+            for d, rs in devices.items()
+        ]
+        by_device.sort(key=lambda x: (-x.seconds, x.name))
+
+        def version_label(gid: str) -> str:
+            member = self.db.game(gid)
+            return (member.variant_label or member.title) if member is not None else gid
+
+        by_version = [PlayOfVersion(version_label(g), s) for g, s in versions.items()]
+        by_version.sort(key=lambda x: (-x.seconds, x.label))
+        recent = self.db.sessions_of_group(key, PLAY_RECENT)
+        return GamePlay(
+            last_played_at=last.last_started if last else None,
+            last_device=self._play_device(recent[0].device) if recent else None,
+            first_played_at=min((r.first_started for r in rows), default=None),
+            total_seconds=sum(r.seconds for r in rows),
+            sessions=sum(r.sessions for r in rows),
+            by_device=by_device if len(devices) > 1 else [],
+            by_version=by_version if len(versions) > 1 else [],
+            recent=[PlaySession(s.started_at, s.play_time, self._play_device(s.device)) for s in recent],
+            playing_on=self._playing_on(key),
+            as_of=self._play_as_of(key),
+        )
 
     # -- catalog queries (spec 10) -----------------------------------------------------------
 

@@ -303,6 +303,18 @@ class PlayTotals:
     tiles: int
 
 
+@dataclass(frozen=True)
+class GroupPlay:
+    """One version of a tile's sessions on one device, summed: what the launch sheet's play history is built from."""
+
+    device: str
+    game_id: str  # the version played
+    seconds: int
+    sessions: int
+    first_started: str
+    last_started: str
+
+
 PlayOrder = Literal["time", "sessions", "recent"]
 
 
@@ -777,6 +789,21 @@ class Database:
     def sessions_of_group(self, group_key: str, limit: int) -> list[SessionRow]:
         """The newest sessions of every version of one tile, over all time (the launch sheet's play history)."""
         return self._sessions(None, group_key, limit)
+
+    def group_play(self, group_key: str) -> list[GroupPlay]:
+        """Time, sessions and first and last start of a tile's sessions, per device and version, over all time.
+
+        Reads the group's own rows through the ``games_group`` index, so opening a sheet doesn't scan every session.
+        A session no catalog game matched belongs to no group and is not in any of these.
+        """
+        rows = self._conn.execute(
+            "SELECT h.device, h.game_id, SUM(h.play_time) AS seconds, COUNT(*) AS sessions, "
+            "MIN(h.started_at) AS first_started, MAX(h.started_at) AS last_started "
+            "FROM history h JOIN games g ON g.id = h.game_id WHERE g.group_key = ? "
+            "GROUP BY h.device, h.game_id ORDER BY h.device, h.game_id",
+            (group_key,),
+        ).fetchall()
+        return [GroupPlay(**dict(r)) for r in rows]
 
     def _sessions(self, since: str | None, tile: str | None, limit: int) -> list[SessionRow]:
         rows = self._conn.execute(

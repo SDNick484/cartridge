@@ -605,3 +605,25 @@ def test_ribbon_pins_systems_and_others_lists_the_rest(ribbon_server: str, open_
     expect(tiles(page)).to_have_count(1)
     expect(tiles(page).first).to_contain_text("Family Only Quest")
     no_console_problems(page)
+
+
+def test_the_sheet_shows_the_games_play_history(server: str, open_page: OpenPage) -> None:
+    page = open_page(f"{server}/?tv=1", width=1280, height=720)
+    expect(tiles(page).first).to_be_visible()
+    history = page.locator("#sheet-history")
+
+    open_game(page, "Super Metroid")
+    expect(history).to_be_visible()
+    expect(history.get_by_role("heading", name="Your history")).to_be_visible()
+    expect(history).to_contain_text("Last played")
+    expect(history).to_contain_text("on Family Room")
+    expect(history).to_contain_text("45 min played in 1 session")
+    expect(history.locator("time").first).to_have_attribute("title", re.compile(r"2026|11"))  # the full local date
+    assert history.locator("button, a, input, [tabindex]").count() == 0  # nothing for the D-pad to land on
+    page.keyboard.press("Escape")
+    expect(page.locator("#game-sheet")).to_be_hidden()
+
+    open_game(page, "Donkey Kong Country")
+    expect(history).to_have_text(re.compile(r"Your history\s*Not played yet"))
+    expect(history).not_to_contain_text("Last played")
+    no_console_problems(page)

@@ -629,6 +629,28 @@ button.stat-row {
   background: var(--accent-2);
 }
 
+/* -- play history on the game sheet ---------------------------------------------------------- */
+
+.history {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--surface-2);
+  border-radius: 10px;
+}
+
+.history h3 {
+  font-size: 1rem;
+  color: var(--accent);
+}
+
+.history-list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  font-size: 0.85rem;
+}
+
 /* -- TV mode ------------------------------------------------------------------------------- */
 
 body.tv {

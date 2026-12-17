@@ -199,3 +199,15 @@ async def test_remote_has_the_same_ribbon(core: Core, lan: httpx.AsyncClient, re
     assert {g["system_id"] for g in pinned["games"]} == {"Genesis", "SNES"}
     random = await remote.get("/api/games/random", params={"pinned": "1"}, headers=jwt_header())
     assert random.status_code == 200 and random.json()["system_id"] in {"Genesis", "SNES"}
+
+
+async def test_a_game_carries_its_play_history_on_the_remote_app_too(remote: httpx.AsyncClient) -> None:
+    assert (await remote.get(f"/api/games/{SONIC}")).status_code == 403  # Access first
+    game = (await remote.get(f"/api/games/{SONIC}", headers=jwt_header())).json()
+    assert (game["play"]["sessions"], game["play"]["total_seconds"]) == (3, 2400)
+    assert game["play"]["last_device"] == {"name": "family-room", "label": "Family Room"}
+    listed = (await remote.get("/api/games", params={"limit": 500}, headers=jwt_header())).json()["games"]
+    assert listed and all("play" not in g for g in listed)
+    for method in ("POST", "PUT", "DELETE"):
+        blocked = await remote.request(method, f"/api/games/{SONIC}", content=b"{}", headers=jwt_header())
+        assert blocked.status_code == 405

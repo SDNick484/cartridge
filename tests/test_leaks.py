@@ -257,6 +257,9 @@ async def test_no_response_leaks_a_path_or_host(core: Core, sim: Simulation) -> 
     seen = [s for _, body in bodies for s in strings(body)]
     for title in TITLES:  # the walk ran over real catalog data
         assert any(title in s for s in seen), title
+    plays = [body["play"] for lbl, body in bodies if lbl.endswith(" game 200") and "play" in body]
+    assert any(p["sessions"] > 0 and p["recent"] for p in plays)  # the walk covered real play history, on both apps
+    assert {lbl.split()[0] for lbl, body in bodies if lbl.endswith(" game 200") and "play" in body} == {"lan", "remote"}
     assert leaks(bodies, needles) == []
     # a variant label is part of a file name: never a folder of any synced path
     folders = {

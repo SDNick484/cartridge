@@ -8,6 +8,7 @@ import { ApiFailure, del, getJSON, newRequestId, postJSON } from "./api.js";
 import { bus, confirmSheet, el, emit, openSheet, toast } from "./dom.js";
 import { deviceByName, getSelected, stateText } from "./devices.js";
 import { REASONS, surprise } from "./grid.js";
+import { duration } from "./stats.js";
 
 const ui = {};
 let remote = false;
@@ -110,6 +111,7 @@ function render() {
   renderHeading(game);
   renderVersions(game, version);
   renderDevices(version);
+  renderHistory(game);
   renderActions(game, version);
 }
 
@@ -164,6 +166,83 @@ function renderDevices(version) {
     }),
   );
   if (Object.keys(version.devices).length === 0) ui.devices.append(el("li", { text: "Not on any device right now." }));
+}
+
+/**
+ * "Your history": what this game's sessions say, over every version and device of the tile (spec 10). It is plain
+ * text with no control in it, so in TV mode nothing sits between the D-pad and Play. A later line (saves, say) is one
+ * more entry in `lines`. Hidden until the full game has arrived: the list's copy carries no `play` block.
+ */
+function renderHistory(game) {
+  const play = game.play;
+  ui.history.hidden = !play;
+  if (!play) return;
+  const lines = [];
+  if (play.playing_on) lines.push(el("p", { text: `Playing now on ${deviceLabel(play.playing_on)}` }));
+  else if (play.sessions === 0) lines.push(el("p", { class: "muted", text: "Not played yet" }));
+  else lines.push(el("p", {}, "Last played ", timeAgo(play.last_played_at), ` on ${play.last_device.label}`));
+  if (play.sessions > 0) {
+    lines.push(el("p", { text: `${duration(play.total_seconds)} played in ${count(play.sessions, "session", "sessions")}` }));
+    if (play.by_device.length > 0) {
+      lines.push(
+        el(
+          "ul",
+          { class: "plain history-list", "aria-label": "Time by device" },
+          play.by_device.map((d) => el("li", {}, `${d.label}: ${duration(d.seconds)}, last played `, timeAgo(d.last_played_at))),
+        ),
+      );
+    }
+    if (play.by_version.length > 0) {
+      lines.push(
+        el(
+          "ul",
+          { class: "plain history-list", "aria-label": "Time by version" },
+          play.by_version.map((v) => el("li", { text: `${v.label}: ${duration(v.seconds)}` })),
+        ),
+      );
+    }
+    lines.push(
+      el(
+        "ul",
+        { class: "plain history-list", "aria-label": "Recent sessions" },
+        play.recent.map((r) => el("li", { text: `${fullTime(r.started_at)} on ${r.device.label}, ${duration(r.seconds)}` })),
+      ),
+    );
+  }
+  if (play.as_of) {
+    lines.push(el("p", { class: "muted" }, "A device that has this game is offline, so this may be behind: as of ", timeAgo(play.as_of), "."));
+  }
+  ui.history.replaceChildren(el("h3", { text: "Your history" }), ...lines);
+}
+
+const deviceLabel = (name) => deviceByName(name)?.label ?? name;
+const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+/** The local date and time in the browser's locale; the raw string when it isn't a date. */
+function fullTime(iso) {
+  const at = new Date(iso);
+  return Number.isNaN(at.getTime()) ? iso : at.toLocaleString();
+}
+
+const UNITS = [
+  ["year", 31536000],
+  ["month", 2592000],
+  ["week", 604800],
+  ["day", 86400],
+  ["hour", 3600],
+  ["minute", 60],
+];
+
+/** "3 days ago" in the browser's locale, as a <time> whose hover text is the full local date and time. */
+function timeAgo(iso) {
+  const at = new Date(iso);
+  let text = iso;
+  if (!Number.isNaN(at.getTime())) {
+    const seconds = Math.min(0, Math.round((at.getTime() - Date.now()) / 1000)); // a skewed clock never reads as the future
+    const [unit, size] = UNITS.find(([, size]) => -seconds >= size) ?? [];
+    text = unit ? new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(Math.round(seconds / size), unit) : "just now";
+  }
+  return el("time", { datetime: iso, title: fullTime(iso), text });
 }
 
 function renderActions(game, version) {

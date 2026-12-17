@@ -803,6 +803,22 @@ sync, at concurrency 2.
     selected version: Play launches its id through `POST /api/launch`, and the star stars
     it. The API gives each game `variants: [{id, label, favorite, devices}]`, and
     `GET /api/games/{id}` answers for any member's id with its group.
+  - **Your history**, under the device list, from `GET /api/games/{id}` only (the list and the
+    random pick carry no `play` block, so a grid page costs what it did). It is a read of what
+    ingest stored, with no device call, and it is per tile (§6.2): every version and device
+    summed, so it agrees with Stats. The `play` block has `last_played_at` and `last_device`
+    (name and label), `first_played_at`, `total_seconds`, `sessions`, `recent` (the last five
+    sessions: start, seconds, device), `by_device` (seconds and last played per device) and
+    `by_version` (variant label and seconds), each of the two only when more than one device
+    or version has sessions, `playing_on` (a device name while one of the tile's versions runs
+    there, from the same state as the device cards) and `as_of` (the oldest history ingest
+    among offline devices that have the game, else null: the numbers may be behind).
+  - The section reads "Not played yet" for a game with no sessions, else "Last played 3 days
+    ago on Family Room" (relative, in the browser's locale, the full local date and time on
+    hover), the total time and session count, the per-device and per-version lines when
+    present, and the recent sessions. "Playing now on Office" replaces the last-played line
+    while a session runs. All text is set as text, and the section holds no control, so in TV
+    mode nothing sits between the D-pad and Play.
   - A large **Play on {label}** button, disabled with a reason when the device is offline,
     the game isn't on it, or no device is selected.
   - In the remote app the sheet has no Play button. It shows "Browse only: launch from

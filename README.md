@@ -224,6 +224,12 @@ A library often holds one game several times: arcade alternates under `_alternat
 
 They come from Zaparoo Core's own session record. After each game ends, and when a device comes back online, Cartridge reads `media.history` and stores every session once, newest first, until it reaches a page it already has (at most 20 pages of 100 per read). A session Cartridge can't match to a game in its catalog (a card tap for a game it never indexed) keeps its name and system and still counts toward the totals. Only sessions Core recorded are counted: Cartridge doesn't time anything itself. This relies on `Z-HISTORY-PAGES` and `Z-HISTORY-RUNNING`, both unverified.
 
+## Your history with a game
+
+A game's sheet has a **Your history** section: when it was last played and on which device, the total time and number of sessions, the last five sessions, and the time per device and per version when it was played on more than one device or in more than one version. A game with several versions or discs shows one total across them, as Stats does. While a session runs, "Playing now on" the device replaces the last-played line, and a game never played says "Not played yet". The numbers are read from what Cartridge already stored, so opening a sheet asks no device anything, and both the LAN and the remote app show it read-only.
+
+The numbers are what Zaparoo Core recorded on each device. Play from before Core was installed, or on a device that is not configured in Cartridge, is not counted, and a session that matched no game in the catalog counts in Stats under its own name but not here. A device that is offline has not told Cartridge about its latest sessions: the sheet says the numbers may be behind and as of when, and the missing sessions arrive when the device is next reachable.
+
 ## Artwork sources and their terms
 
 Covers are looked up in this order and cached under `DATA_DIR/art`:
