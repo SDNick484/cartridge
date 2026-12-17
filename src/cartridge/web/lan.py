@@ -41,7 +41,7 @@ from cartridge.web.common import (
     SecurityHeadersMiddleware,
     read_routes,
 )
-from cartridge.web.dto import game_dto
+from cartridge.web.dto import game_detail_dto
 
 log = logging.getLogger(__name__)
 
@@ -286,8 +286,10 @@ def write_routes(core: Core) -> list[BaseRoute]:
 
     def updated(game_id: str) -> Response:
         item = core.catalog.game(game_id)
-        assert item is not None  # games are never deleted
-        return JSONResponse(game_dto(item))
+        play = None if item is None else core.catalog.play(item.id)
+        assert item is not None and play is not None  # games are never deleted
+        # What GET /api/games/{id} answers, so the sheet that sent this keeps its play history.
+        return JSONResponse(game_detail_dto(item, play))
 
     async def cover(request: Request) -> Response:
         """PUT stores an uploaded cover for one version; DELETE goes back to the automatic one. Checks run in the
