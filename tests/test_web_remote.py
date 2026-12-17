@@ -161,3 +161,14 @@ async def test_sse_uses_remote_pool(core: Core, monkeypatch: pytest.MonkeyPatch)
     headers = [(b"host", b"games.example.com"), (b"cf-access-jwt-assertion", token().encode())]
     frames = await sse_frames(app, headers, 1)
     assert frames[0].startswith("event: hello") and modes == ["remote"]
+
+
+async def test_random_game_is_served_read_only(remote: httpx.AsyncClient) -> None:
+    r = await remote.get("/api/games/random", params={"system": "Genesis"}, headers=jwt_header())
+    assert r.status_code == 200 and r.json()["system_id"] == "Genesis"
+    listed = (await remote.get("/api/games", params={"system": "Genesis", "limit": 500}, headers=jwt_header())).json()
+    assert r.json() in listed["games"]
+    r = await remote.get("/api/games/random", params={"q": "no such game anywhere"}, headers=jwt_header())
+    assert r.status_code == 404 and r.json()["code"] == "no_match" and set(r.json()) == {"code", "message"}
+    assert (await remote.get("/api/games/random")).status_code == 403  # behind Access like every route
+    assert (await remote.post("/api/games/random", headers=jwt_header())).status_code in (404, 405)

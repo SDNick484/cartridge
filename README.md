@@ -3,6 +3,7 @@
 Cartridge is a self-hosted web app that browses your MiSTer FPGA game library as a cover-art grid and launches games on the MiSTer you pick, through [Zaparoo Core](https://zaparoo.org). It runs on any small always-on machine on your network (an Alpine container, a Raspberry Pi, a server), indexes each device's library through Zaparoo, and works from a phone or from a TV browser with a D-pad. A Batocera machine running Zaparoo Core works too (see [Batocera](#batocera)).
 
 - Anyone on your home network can browse, launch, return a device to the menu and star favorites, with no login. The device you are launching on is always visible, and launching onto a busy device asks first.
+- **Surprise me** picks a random game from whatever you are looking at (a system, a search, Favorites) and opens its sheet without launching; with a device chosen (and "Only games for" on) it only picks games that device can play.
 - From outside the house, people you allow through Cloudflare Access get the same catalog read-only. They can never launch or control a device.
 - Nothing in the browser ever sees a ROM path or a device address, and no request can choose a device that isn't in your config.
 

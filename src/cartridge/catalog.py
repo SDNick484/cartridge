@@ -19,13 +19,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Literal
 
-from cartridge.db import Database, GameRow, GroupingRow, HistoryRow
+from cartridge.db import Database, GameFilter, GameRow, GroupingRow, HistoryRow
 from cartridge.events import EventHub
 from cartridge.ids import game_id
 from cartridge.ratelimit import KeyedTokenBucket
@@ -383,30 +384,21 @@ class Catalog:
             )
         return items
 
-    def games(
-        self,
-        *,
-        system: str | None,
-        q: str | None,
-        device: str | None,
-        only_device: bool,
-        favorites: bool,
-        show_unavailable: bool,
-        offset: int,
-        limit: int,
-    ) -> GamePage:
+    def _check_device(self, device: str | None) -> None:
         if device is not None and self.registry.info(device) is None:  # misconfigured devices are known, just empty
             raise KeyError(device)
-        rows, total = self.db.query_games(
-            system=system,
-            q=q,
-            present_on=device if only_device else None,
-            favorites=favorites,
-            include_unavailable=show_unavailable,
-            offset=offset,
-            limit=limit,
-        )
+
+    def games(self, f: GameFilter, *, device: str | None, offset: int, limit: int) -> GamePage:
+        """The list's tiles; ``device`` only has to be configured, the filter says what it narrows."""
+        self._check_device(device)
+        rows, total = self.db.query_games(f, offset=offset, limit=limit)
         return GamePage(self._game_items(rows), total)
+
+    def pick(self, f: GameFilter, *, device: str | None, rng: random.Random | None = None) -> GameItem | None:
+        """One tile chosen uniformly from what ``games`` would list, or None when nothing matches."""
+        self._check_device(device)
+        row = self.db.pick_game(replace(f, launchable=True), rng or random.Random())
+        return None if row is None else self._game_items([row])[0]
 
     def game(self, game_id: str) -> GameItem | None:
         """The tile of the group ``game_id`` belongs to; any member's id finds it."""

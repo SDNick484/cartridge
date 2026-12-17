@@ -1,7 +1,7 @@
 import pytest
 
 from cartridge.catalog import Availability, Catalog, GamePage
-from cartridge.db import Database
+from cartridge.db import Database, GameFilter
 from cartridge.events import EventHub
 from cartridge.ids import game_id
 from cartridge.registry import DeviceRegistry
@@ -33,16 +33,14 @@ def query(
     offset: int = 0,
     limit: int = 100,
 ) -> GamePage:
-    return cat.games(
+    f = GameFilter(
         system=system,
         q=q,
-        device=device,
-        only_device=only_device,
+        present_on=device if only_device else None,
         favorites=favorites,
-        show_unavailable=show_unavailable,
-        offset=offset,
-        limit=limit,
+        include_unavailable=show_unavailable,
     )
+    return cat.games(f, device=device, offset=offset, limit=limit)
 
 
 def titles(page: GamePage) -> list[str]:

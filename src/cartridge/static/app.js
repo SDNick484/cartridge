@@ -59,6 +59,7 @@ async function main() {
       versions: $("sheet-versions"),
       devices: $("sheet-devices"),
       star: $("star"),
+      again: $("surprise-again"),
       play: $("play"),
       reason: $("play-reason"),
       remoteNote: $("remote-note"),
@@ -76,6 +77,7 @@ async function main() {
       onlyBox: $("only-device"),
       onlyText: $("only-text"),
       search: $("search"),
+      surprise: $("surprise"),
     },
     { isRemote, hasSynced: Boolean(config.synced), open: openGame },
   );

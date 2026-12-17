@@ -1,7 +1,7 @@
 // Filter chips, search, the box-art grid with infinite scroll, and its empty states (spec 10).
 
 import { getJSON } from "./api.js";
-import { bus, clear, el } from "./dom.js";
+import { bus, clear, el, toast } from "./dom.js";
 import { deviceByName, getDevices, getSelected, syncNow, usable } from "./devices.js";
 
 const PAGE_SIZE = 120;
@@ -33,6 +33,7 @@ export function initGrid(elements, { isRemote, hasSynced, open }) {
     onlyDevice = ui.onlyBox.checked;
     reload();
   });
+  ui.surprise.addEventListener("click", surprise);
   ui.search.addEventListener("input", () => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
@@ -119,8 +120,9 @@ export function reload() {
   loadMore();
 }
 
-function gamesPath(offset, limit) {
-  const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+/** The filter the list and the random pick share: the view's system or favorites, the search, the device. */
+function filterParams() {
+  const params = new URLSearchParams();
   if (view.startsWith("system:")) params.set("system", view.slice("system:".length));
   if (view === "favorites") params.set("favorites", "1");
   if (query) params.set("q", query);
@@ -129,7 +131,52 @@ function gamesPath(offset, limit) {
     params.set("device", device.name);
     params.set("only_device", onlyDevice ? "1" : "0");
   }
+  return params;
+}
+
+function gamesPath(offset, limit) {
+  const params = filterParams();
+  params.set("limit", String(limit));
+  params.set("offset", String(offset));
   return `/api/games?${params}`;
+}
+
+/** A version of the tile that is playable on the chosen device when the tile's own is not, else null. */
+function playableVersion(game) {
+  const device = getSelected();
+  if (!device || !onlyDevice || !Array.isArray(game.variants)) return null;
+  const ready = (v) => Boolean(v.devices[device.name]?.available);
+  if (game.variants.length === 0 || ready(game.variants[0])) return null;
+  return game.variants.find(ready)?.id ?? null;
+}
+
+let surprising = false;
+
+/**
+ * Surprise me: opens the sheet of a random game from what is on screen (spec 7.4, 10). It never launches.
+ * Recently played has no filter route, so it picks from the tiles shown there.
+ */
+export async function surprise() {
+  if (surprising) return;
+  surprising = true;
+  try {
+    let game;
+    let preferred = null;
+    if (view === "recent") {
+      const games = await recentGames();
+      if (games.length === 0) throw new Error("Nothing has been played yet, so there is nothing to pick from.");
+      game = games[Math.floor(Math.random() * games.length)];
+      preferred = game.recent.game;
+    } else {
+      game = await getJSON(`/api/games/random?${filterParams()}`);
+      preferred = playableVersion(game);
+    }
+    onOpen(game, preferred, { viaSurprise: true });
+  } catch (error) {
+    toast(error.message ?? "Couldn't pick a game; try again in a moment.");
+  } finally {
+    surprising = false;
+  }
 }
 
 /**

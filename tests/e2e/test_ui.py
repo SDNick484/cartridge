@@ -443,3 +443,33 @@ def test_pressing_all_games_twice_leaves_the_grid_alone(server: str, open_page: 
     expect(tiles(page)).to_have_count(before)
     assert requests == []
     no_console_problems(page)
+
+
+def test_surprise_me_opens_a_game_of_the_chosen_system_and_never_launches(
+    fresh_server: str, open_page: OpenPage
+) -> None:
+    page = open_page(fresh_server + "/?tv=1", 1920, 1080)
+    expect(tiles(page).first).to_be_visible()
+    pick_device(page, "Family Room")
+    chip(page, "system:SNES").click()
+    expect(chip(page, "system:SNES")).to_have_attribute("aria-pressed", "true")
+    expect(tiles(page).first).to_be_visible()
+    sheet = page.locator("#game-sheet")
+    # The button is a plain control in the header, so a D-pad (focus then Enter) reaches it.
+    page.locator("#surprise").focus()
+    with page.expect_response(lambda r: "/api/games/random" in r.url and r.status == 200):
+        page.keyboard.press("Enter")
+    expect(sheet).to_be_visible()
+    expect(page.locator("#sheet-system")).to_have_text("Super Nintendo")
+    # From the sheet, its own button picks another, still inside the system.
+    for _ in range(3):
+        with page.expect_response(lambda r: "/api/games/random" in r.url and r.status == 200):
+            page.locator("#surprise-again").click()
+        expect(page.locator("#sheet-system")).to_have_text("Super Nintendo")
+    assert now_playing_game(page, fresh_server, "family-room") is None  # opening a sheet launches nothing
+    page.keyboard.press("Escape")
+    expect(sheet).to_be_hidden()
+    # An ordinary open has no pick button.
+    open_game(page, "Super Metroid")
+    expect(page.locator("#surprise-again")).to_be_hidden()
+    no_console_problems(page)

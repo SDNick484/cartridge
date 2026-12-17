@@ -5,7 +5,7 @@ import sqlite3
 import pytest
 
 from cartridge.catalog import Availability, Catalog, GameItem, GamePage
-from cartridge.db import _MIGRATIONS, Database
+from cartridge.db import _MIGRATIONS, Database, GameFilter
 from cartridge.events import EventHub
 from cartridge.ids import game_id
 from cartridge.registry import DeviceRegistry
@@ -43,18 +43,19 @@ async def cat(sim: Simulation, db: Database, registry: DeviceRegistry) -> Catalo
 
 
 def query(cat: Catalog, **kw: object) -> GamePage:
-    args: dict[str, object] = {
-        "system": None,
-        "q": None,
-        "device": None,
-        "only_device": False,
-        "favorites": False,
-        "show_unavailable": False,
-        "offset": 0,
-        "limit": 100,
-    }
+    args: dict[str, object] = {"system": None, "q": None, "favorites": False, "show_unavailable": False}
     args.update(kw)
-    return cat.games(**args)  # type: ignore[arg-type]
+    device = args.pop("device", None)
+    only_device = args.pop("only_device", False)
+    paging = {"offset": args.pop("offset", 0), "limit": args.pop("limit", 100)}
+    f = GameFilter(
+        system=args["system"],  # type: ignore[arg-type]
+        q=args["q"],  # type: ignore[arg-type]
+        present_on=device if only_device else None,  # type: ignore[arg-type]
+        favorites=bool(args["favorites"]),
+        include_unavailable=bool(args["show_unavailable"]),
+    )
+    return cat.games(f, device=device, **paging)  # type: ignore[arg-type]
 
 
 def one(cat: Catalog, q: str) -> GameItem:
@@ -161,12 +162,8 @@ async def test_a_database_from_before_grouping_is_grouped_on_start(registry: Dev
             "INSERT INTO device_media VALUES ('family-room', ?, 'r', ?, ?, 1, 't')", (gid, "/media/fat/" + rel, rel)
         )
     db = Database(conn)  # migrates: every game is a group of its own
-    rows, total = db.query_games(
-        system=None, q=None, present_on=None, favorites=False, include_unavailable=False, offset=0, limit=10
-    )
+    rows, total = db.query_games(GameFilter(), offset=0, limit=10)
     assert total == 2
     Catalog(db, registry, EventHub())
-    rows, total = db.query_games(
-        system=None, q=None, present_on=None, favorites=False, include_unavailable=False, offset=0, limit=10
-    )
+    rows, total = db.query_games(GameFilter(), offset=0, limit=10)
     assert total == 1 and rows[0].id == METROID_USA and rows[0].is_primary

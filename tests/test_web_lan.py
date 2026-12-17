@@ -847,3 +847,70 @@ async def test_request_id_must_be_canonical(lan: httpx.AsyncClient, core: Core) 
     r = await lan.post("/api/launch", content=json.dumps(launch_body(request_id=str(raw).upper())), headers=W)
     assert r.status_code == 200
     assert str(raw) in core.launcher._seen  # passed on in lowercase
+
+
+# -- GET /api/games/random (spec 7.4) -------------------------------------------------------------------
+
+
+async def test_random_game_is_a_list_tile_that_passes_the_list_filter(lan: httpx.AsyncClient) -> None:
+    listed = (await lan.get("/api/games", params={"system": "SNES", "limit": 500})).json()["games"]
+    assert listed
+    seen = set()
+    for _ in range(200):  # enough that missing a tile of a handful is a one in a billion chance
+        r = await lan.get("/api/games/random", params={"system": "SNES"})
+        assert r.status_code == 200
+        game = r.json()
+        assert game in listed  # the list's DTO, byte for byte
+        assert game["system_id"] == "SNES"
+        seen.add(game["id"])
+    assert seen == {g["id"] for g in listed}
+
+
+async def test_random_game_takes_search_favorites_and_device_like_the_list(lan: httpx.AsyncClient) -> None:
+    r = await lan.get("/api/games/random", params={"q": "contra"})
+    assert r.status_code == 200 and r.json()["title"] == "Contra"
+    r = await lan.get("/api/games/random", params={"favorites": "1"})
+    assert r.status_code == 404 and r.json()["code"] == "no_match"
+    assert (await lan.post(f"/api/favorites/{METROID}", content=b"{}", headers=W)).status_code == 200
+    r = await lan.get("/api/games/random", params={"favorites": "1"})
+    assert r.status_code == 200 and r.json()["id"] == METROID
+    for _ in range(15):  # a game only family-room has is never picked for office
+        r = await lan.get("/api/games/random", params={"device": "office"})
+        assert r.json()["title"] != "Family Only Quest"
+        assert r.json()["devices"]["office"]["available"] is True
+    r = await lan.get("/api/games/random", params={"device": "family-room", "q": "family only"})
+    assert r.status_code == 200 and r.json()["title"] == "Family Only Quest"
+    r = await lan.get("/api/games/random", params={"device": "office", "q": "family only"})
+    assert r.status_code == 404
+    r = await lan.get("/api/games/random", params={"device": "office", "q": "family only", "only_device": "0"})
+    assert r.status_code == 200
+
+
+async def test_random_game_is_playable_on_the_device_that_was_named(lan: httpx.AsyncClient) -> None:
+    # Gunstar Heroes is on office, but office has no Genesis core: listed (dimmed), never picked.
+    listed = (await lan.get("/api/games", params={"device": "office", "system": "Genesis"})).json()
+    assert any(g["title"] == "Gunstar Heroes" for g in listed["games"])
+    r = await lan.get("/api/games/random", params={"device": "office", "system": "Genesis"})
+    assert r.status_code == 404 and r.json()["code"] == "no_match"
+    r = await lan.get("/api/games/random", params={"device": "family-room", "system": "Genesis"})
+    assert r.status_code == 200 and r.json()["devices"]["family-room"]["available"] is True
+
+
+async def test_random_game_errors_are_api_errors(lan: httpx.AsyncClient) -> None:
+    r = await lan.get("/api/games/random", params={"q": "no such game anywhere"})
+    assert r.status_code == 404 and set(r.json()) == {"code", "message"} and r.json()["code"] == "no_match"
+    assert "Try another" in r.json()["message"]
+    r = await lan.get("/api/games/random", params={"device": "nope"})
+    assert r.status_code == 404 and r.json()["code"] == "unknown_device"
+    r = await lan.get("/api/games/random", params={"favorites": "maybe"})
+    assert r.status_code == 400 and r.json()["code"] == "bad_request"
+    assert (await lan.post("/api/games/random", headers=W)).status_code in (404, 405)
+
+
+async def test_random_game_makes_no_device_call_and_changes_nothing(lan: httpx.AsyncClient, sim: Simulation) -> None:
+    before = (await lan.get("/api/games", params={"limit": 500})).json()
+    calls = [list(d.fake.methods) for d in sim.devices]
+    for _ in range(5):
+        assert (await lan.get("/api/games/random", params={"device": "family-room"})).status_code == 200
+    assert (await lan.get("/api/games", params={"limit": 500})).json() == before
+    assert [list(d.fake.methods) for d in sim.devices] == calls
