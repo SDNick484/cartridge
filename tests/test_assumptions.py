@@ -46,6 +46,21 @@ ASSUMPTIONS: tuple[tuple[str, str], ...] = (
     ),
     ("Z-ENC-ERROR", "The encryption-required rejection is error code `-32002`"),
     ("L-THUMB-URL", "libretro-thumbnails URL and character-replacement rule"),
+    ("Z-BATO-LEGACY", "Batocera Core admits unauthenticated plaintext LAN clients for every allow-listed method"),
+    (
+        "Z-BATO-SEARCH",
+        "On Batocera, `media.search` rows carry `mediaId`, `name`, `system.id` and `path`, "
+        "with `path` under `/userdata/roms/<folder>/`",
+    ),
+    (
+        "Z-BATO-SYSTEMS",
+        "Core on Batocera gives a console the same system id as on MiSTer (`Genesis` for the `megadrive` folder)",
+    ),
+    (
+        "Z-BATO-RUN",
+        "On Batocera, `run` returns after the game starts under EmulationStation, "
+        "and `stop` returns to EmulationStation with `media.stopped` following",
+    ),
 )
 IDS = {i for i, _ in ASSUMPTIONS}
 DOCS = ("README.md", "HARDWARE_VALIDATION.md")
@@ -63,7 +78,7 @@ def doc_ids(name: str) -> set[str]:
 
 def test_ids_are_unique_and_well_formed():
     ids = [i for i, _ in ASSUMPTIONS]
-    assert len(ids) == len(set(ids)) == 11
+    assert len(ids) == len(set(ids)) == 15
     assert all(ID.fullmatch(i) for i in ids)
 
 

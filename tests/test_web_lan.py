@@ -295,7 +295,7 @@ async def test_devices_include_misconfigured(core: Core, tmp_path: Path) -> None
 async def test_games_accepts_a_misconfigured_device(core: Core, sim: Simulation, tmp_path: Path) -> None:
     path = tmp_path / "mixed.yaml"
     path.write_text(
-        sim.devices_yaml() + "- {name: cabinet, label: Cabinet, host: 192.0.2.15, platform: batocera}\n",
+        sim.devices_yaml() + "- {name: cabinet, label: Cabinet, host: 192.0.2.15, platform: retropie}\n",
         encoding="utf-8",
     )
     reg = DeviceRegistry(load_devices(path))

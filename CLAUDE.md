@@ -2,7 +2,8 @@
 
 ## What this is
 
-Cartridge is a self-hosted browser game launcher for MiSTer FPGA devices. It indexes each device's library through
+Cartridge is a self-hosted browser game launcher for MiSTer FPGA devices (and Batocera machines, through the same
+Zaparoo target). It indexes each device's library through
 Zaparoo Core, shows it as a cover-art grid, and launches games on a chosen device. Two Starlette apps: a LAN app
 (full UI, write routes) and a remote app (read-only, behind Cloudflare Access). The spec is the source of truth; read
 `docs/superpowers/specs/2026-11-07-cartridge-design.md` before changing behavior.

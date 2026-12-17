@@ -198,6 +198,27 @@ async def test_simulate_serves_games_and_stops_on_sigterm(tmp_path: Path) -> Non
             await proc.wait()
 
 
+async def test_simulate_batocera_adds_a_batocera_device(tmp_path: Path) -> None:
+    proc = await start_cli(
+        "simulate", "--fakes-only", "--batocera", "--dir", str(tmp_path / "sim"), env=cli_env(tmp_path)
+    )
+    try:
+        assert proc.stdout is not None
+        line = (await asyncio.wait_for(proc.stdout.readline(), 10)).decode().strip()
+        entries = yaml.safe_load(Path(line).read_text(encoding="utf-8"))["devices"]
+        assert [(e["name"], e["platform"]) for e in entries] == [
+            ("family-room", "mister"),
+            ("office", "mister"),
+            ("game-room", "batocera"),
+        ]
+        proc.send_signal(signal.SIGINT)
+        assert await asyncio.wait_for(proc.wait(), 8) == 0
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+
+
 async def test_simulate_fakes_only_prints_path_and_waits(tmp_path: Path) -> None:
     proc = await start_cli("simulate", "--fakes-only", "--dir", str(tmp_path / "sim"), env=cli_env(tmp_path))
     try:

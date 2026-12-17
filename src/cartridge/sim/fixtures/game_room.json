@@ -1,0 +1,204 @@
+{
+  "name": "Game Room",
+  "model": "Batocera PC",
+  "platform": "batocera",
+  "systems": [
+    {
+      "id": "SNES",
+      "name": "Super Nintendo",
+      "manufacturer": "Nintendo",
+      "releaseDate": "1990-11-21"
+    },
+    {
+      "id": "Genesis",
+      "name": "Genesis",
+      "manufacturer": "Sega",
+      "releaseDate": "1988-10-29"
+    },
+    {
+      "id": "NES",
+      "name": "NES",
+      "manufacturer": "Nintendo",
+      "releaseDate": "1983-07-15"
+    },
+    {
+      "id": "Arcade",
+      "name": "Arcade"
+    }
+  ],
+  "launchers": [
+    {
+      "id": "snes",
+      "systemId": "SNES",
+      "available": true
+    },
+    {
+      "id": "megadrive",
+      "systemId": "Genesis",
+      "available": true
+    },
+    {
+      "id": "nes",
+      "systemId": "NES",
+      "available": true
+    },
+    {
+      "id": "mame",
+      "systemId": "Arcade",
+      "available": true
+    }
+  ],
+  "media": [
+    {
+      "mediaId": 301,
+      "titleId": 301,
+      "name": "Super Metroid",
+      "system": {
+        "id": "SNES",
+        "name": "Super Nintendo"
+      },
+      "path": "/userdata/roms/snes/Super Metroid (USA).sfc",
+      "relativePath": "snes/Super Metroid (USA).sfc",
+      "zapScript": "/userdata/roms/snes/Super Metroid (USA).sfc",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "sfc",
+          "type": "extension"
+        }
+      ],
+      "image": true
+    },
+    {
+      "mediaId": 302,
+      "titleId": 302,
+      "name": "Sonic the Hedgehog",
+      "system": {
+        "id": "Genesis",
+        "name": "Genesis"
+      },
+      "path": "/userdata/roms/megadrive/Sonic the Hedgehog (USA, Europe).md",
+      "relativePath": "megadrive/Sonic the Hedgehog (USA, Europe).md",
+      "zapScript": "/userdata/roms/megadrive/Sonic the Hedgehog (USA, Europe).md",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "md",
+          "type": "extension"
+        }
+      ]
+    },
+    {
+      "mediaId": 303,
+      "titleId": 303,
+      "name": "Contra",
+      "system": {
+        "id": "NES",
+        "name": "NES"
+      },
+      "path": "/userdata/roms/nes/Contra (USA).nes",
+      "relativePath": "nes/Contra (USA).nes",
+      "zapScript": "/userdata/roms/nes/Contra (USA).nes",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "nes",
+          "type": "extension"
+        }
+      ]
+    },
+    {
+      "mediaId": 304,
+      "titleId": 304,
+      "name": "Façade & Friends: Part II",
+      "system": {
+        "id": "SNES",
+        "name": "Super Nintendo"
+      },
+      "path": "/userdata/roms/snes/Façade & Friends - Part II (USA).sfc",
+      "relativePath": "snes/Façade & Friends - Part II (USA).sfc",
+      "zapScript": "/userdata/roms/snes/Façade & Friends - Part II (USA).sfc",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "sfc",
+          "type": "extension"
+        }
+      ]
+    },
+    {
+      "mediaId": 305,
+      "titleId": 305,
+      "name": "Gunstar Heroes",
+      "system": {
+        "id": "Genesis",
+        "name": "Genesis"
+      },
+      "path": "/userdata/roms/megadrive/Shmups/Gunstar Heroes (USA).md",
+      "relativePath": "megadrive/Shmups/Gunstar Heroes (USA).md",
+      "zapScript": "/userdata/roms/megadrive/Shmups/Gunstar Heroes (USA).md",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "md",
+          "type": "extension"
+        }
+      ]
+    },
+    {
+      "mediaId": 306,
+      "titleId": 306,
+      "name": "Game Room Only Quest",
+      "system": {
+        "id": "NES",
+        "name": "NES"
+      },
+      "path": "/userdata/roms/nes/Game Room Only Quest (USA).nes",
+      "relativePath": "nes/Game Room Only Quest (USA).nes",
+      "zapScript": "/userdata/roms/nes/Game Room Only Quest (USA).nes",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "nes",
+          "type": "extension"
+        }
+      ]
+    },
+    {
+      "mediaId": 307,
+      "titleId": 307,
+      "name": "Puzzle Bobble",
+      "system": {
+        "id": "Arcade",
+        "name": "Arcade"
+      },
+      "path": "/userdata/roms/mame/pbobble.zip",
+      "relativePath": "mame/pbobble.zip",
+      "zapScript": "/userdata/roms/mame/pbobble.zip",
+      "hasCover": false,
+      "tags": [
+        {
+          "tag": "zip",
+          "type": "extension"
+        }
+      ]
+    }
+  ],
+  "history": [
+    {
+      "systemId": "Genesis",
+      "systemName": "Genesis",
+      "mediaName": "Sonic the Hedgehog",
+      "mediaPath": "/userdata/roms/megadrive/Sonic the Hedgehog (USA, Europe).md",
+      "startedAt": "2026-11-03T18:00:00+00:00",
+      "endedAt": "2026-11-03T18:30:00+00:00",
+      "playTime": 1800,
+      "mediaId": 302,
+      "launcherId": "megadrive",
+      "zapScript": "/userdata/roms/megadrive/Sonic the Hedgehog (USA, Europe).md",
+      "hasCover": false,
+      "sessionSource": "active_media",
+      "sessionConfidence": "exact"
+    }
+  ]
+}

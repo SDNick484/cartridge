@@ -22,6 +22,10 @@ HOST_RE = re.compile(
     r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
 )
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+PLATFORMS = ("mister", "batocera")
+# Where Batocera keeps its system folders (/userdata/roms/<folder>/...), so a Batocera device's rel_path comes from
+# its absolute paths by default (spec 6.2). ASSUMPTION Z-BATO-SEARCH: its media.search paths sit under this root.
+BATOCERA_STRIP_PREFIXES = ("/userdata/roms",)
 PRE_LAUNCH_KEYS = ("url", "wait_seconds", "on_failure")
 PRE_LAUNCH_MAX_WAIT = 30
 _KEY_RE = re.compile(r"^[a-z_]{1,32}$")  # an unknown key is named in the sentence only if it looks like a key
@@ -41,7 +45,7 @@ class DeviceConfig:
     name: str
     label: str
     model: str
-    platform: Literal["mister"]
+    platform: Literal["mister", "batocera"]
     transport: Literal["zaparoo"]
     host: str
     port: int = 7497
@@ -265,11 +269,8 @@ def _check_entry(label: str, raw: dict[str, Any], seen: set[str]) -> tuple[Devic
         errs.append(f"{label}: port must be a number in 1–65535.")
 
     platform = raw.get("platform", "mister")
-    if platform != "mister":
-        if platform == "batocera":
-            errs.append(f"{label}: platform batocera isn't supported in v1; use mister.")
-        else:
-            errs.append(f"{label}: platform '{platform}' isn't known; use mister.")
+    if platform not in PLATFORMS:
+        errs.append(f"{label}: platform '{platform}' isn't known; use mister or batocera.")
     transport = raw.get("transport", "zaparoo")
     if transport != "zaparoo":
         errs.append(f"{label}: transport '{transport}' isn't known; use zaparoo.")
@@ -279,7 +280,9 @@ def _check_entry(label: str, raw: dict[str, Any], seen: set[str]) -> tuple[Devic
     elif auth != "legacy":
         errs.append(f"{label}: auth '{auth}' isn't known; use legacy.")
 
-    prefixes = raw.get("strip_prefixes", [])
+    # A Batocera device without the key gets Batocera's ROM root; an explicit list (even empty) is kept as given.
+    default_prefixes = list(BATOCERA_STRIP_PREFIXES) if platform == "batocera" else []
+    prefixes = raw.get("strip_prefixes", default_prefixes)
     if not isinstance(prefixes, list) or not all(isinstance(p, str) and p.startswith("/") for p in prefixes):
         errs.append(f"{label}: strip_prefixes must be a list of absolute paths starting with /.")
         prefixes = []
@@ -301,7 +304,7 @@ def _check_entry(label: str, raw: dict[str, Any], seen: set[str]) -> tuple[Devic
             name=good_name,
             label=str(label_text),
             model=model,
-            platform="mister",
+            platform="batocera" if platform == "batocera" else "mister",
             transport="zaparoo",
             host=str(host),
             port=port,

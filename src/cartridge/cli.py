@@ -263,7 +263,12 @@ def _run_guarded(make: Callable[[], Coroutine[Any, Any, int]]) -> int:
 
 
 async def _simulate(
-    directory: Path, fakes_only: bool, lan_bind: str, env: Mapping[str, str], pre_launch_hook: bool = False
+    directory: Path,
+    fakes_only: bool,
+    lan_bind: str,
+    env: Mapping[str, str],
+    pre_launch_hook: bool = False,
+    batocera: bool = False,
 ) -> int:
     directory.mkdir(parents=True, exist_ok=True)
     sim = Simulation(directory)
@@ -271,6 +276,8 @@ async def _simulate(
     try:
         await sim.add("family_room")
         await sim.add("office")
+        if batocera:
+            await sim.add("game_room")
         if receiver is not None:
             await receiver.start()
             sim.pre_launch["family-room"] = {"url": receiver.url}
@@ -304,19 +311,22 @@ async def _simulate(
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="cartridge", description="Browser game launcher for MiSTer devices.")
+    parser = argparse.ArgumentParser(
+        prog="cartridge", description="Browser game launcher for MiSTer and Batocera devices."
+    )
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("serve", help="run the web apps (the default)")
     sub.add_parser("check", help="check the configuration, each device and the database")
     sync = sub.add_parser("sync", help="sync device catalogs now")
     sync.add_argument("--device", help="sync only this device")
-    sim = sub.add_parser("simulate", help="run simulated MiSTers and a server pointed at them")
+    sim = sub.add_parser("simulate", help="run simulated devices and a server pointed at them")
     sim.add_argument("--dir", default="./sim-data", type=Path, help="where to keep the simulator's files")
     sim.add_argument("--fakes-only", action="store_true", help="start only the fake devices and print the devices file")
     sim.add_argument("--lan-bind", default=DEFAULT_SIM_BIND, metavar="HOST:PORT")
     sim.add_argument(
         "--pre-launch-hook", action="store_true", help="give family-room a pre-launch hook and print each one it sends"
     )
+    sim.add_argument("--batocera", action="store_true", help="also simulate a Batocera machine (game-room)")
     return parser
 
 
@@ -332,7 +342,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if command == "sync":
         return _run_guarded(lambda: _sync(env, args.device))
     try:
-        return asyncio.run(_simulate(args.dir, args.fakes_only, args.lan_bind, env, args.pre_launch_hook))
+        return asyncio.run(
+            _simulate(args.dir, args.fakes_only, args.lan_bind, env, args.pre_launch_hook, batocera=args.batocera)
+        )
     except ConfigError as exc:
         print(exc, file=sys.stderr)
         return 2

@@ -84,6 +84,7 @@ class FakeZaparoo:
         data = copy.deepcopy(fixture)
         self.name: str = data["name"]
         self.model: str = data.get("model", "MiSTer FPGA")
+        self.platform: str = data.get("platform", "mister")  # what `version` reports: mister or batocera
         self.media: list[dict[str, Any]] = data["media"]
         self.systems: list[dict[str, Any]] = data["systems"]
         self.launchers: list[dict[str, Any]] = data["launchers"]
@@ -311,7 +312,7 @@ class FakeZaparoo:
     # --- methods -------------------------------------------------------------------------------
     async def _call(self, method: str, p: dict[str, Any], after: list[tuple[str, dict[str, Any]]]) -> Any:
         if method == "version":
-            return {"version": "2.20.0", "platform": "mister"}
+            return {"version": "2.20.0", "platform": self.platform}
         if method == "media":
             return {
                 "database": {"exists": True, "indexing": False, "totalMedia": len(self.media)},

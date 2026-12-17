@@ -1,4 +1,4 @@
-"""Run simulated MiSTers (one FakeZaparoo each) and point a devices file at them.
+"""Run simulated MiSTers and Batocera machines (one FakeZaparoo each) and point a devices file at them.
 
 Used by the tests and by ``cartridge simulate``, so both exercise the same fakes. Each fake binds
 127.0.0.1 on its own port (not a loopback alias per device) so it works on every platform.
@@ -48,7 +48,7 @@ class Simulation:
                 "name": d.name,
                 "label": d.fake.name,
                 "model": d.fake.model,
-                "platform": "mister",
+                "platform": d.fake.platform,
                 "transport": "zaparoo",
                 "host": HOST,
                 "port": d.fake.port,

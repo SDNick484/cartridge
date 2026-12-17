@@ -248,7 +248,7 @@ def test_misconfigured_device_is_never_offered(misconfigured_server: str, open_p
     no_console_problems(page)
 
 
-CABINET_PROBLEM = "Cabinet: platform batocera isn't supported in v1; use mister."
+CABINET_PROBLEM = "Cabinet: platform 'retropie' isn't known; use mister or batocera."
 
 
 def never_synced(page: Page, url: str, only: tuple[str, ...] | None = None) -> Locator:

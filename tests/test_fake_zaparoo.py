@@ -125,6 +125,17 @@ async def test_search_rows_have_the_real_shape(sim: Simulation) -> None:
     assert "relativePath" not in meta  # media.meta has none for the subsystem rows either
 
 
+async def test_batocera_fixture_reports_its_platform_and_paths(sim: Simulation) -> None:
+    dev = await sim.add("game_room")
+    async with aiohttp.ClientSession() as s, connect(dev, s) as ws:
+        assert (await rpc(ws, "version"))["result"] == {"version": "2.20.0", "platform": "batocera"}
+        genesis = (await rpc(ws, "media.search", {"systems": ["Genesis"]}))["result"]["results"]
+    assert dev.name == "game-room" and dev.fake.platform == "batocera"
+    assert genesis and all(r["system"]["id"] == "Genesis" for r in genesis)
+    assert all(r["path"].startswith("/userdata/roms/megadrive/") for r in genesis)
+    assert "platform: batocera" in sim.devices_yaml() and "platform: mister" in sim.devices_yaml()
+
+
 async def test_search_relative_path_switch_still_works(sim: Simulation) -> None:
     family(sim).fake.search_relative_path = False
     async with aiohttp.ClientSession() as s, connect(family(sim), s) as ws:

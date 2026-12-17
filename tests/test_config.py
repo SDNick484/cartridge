@@ -30,7 +30,7 @@ devices:
   - {name: office, host: 192.0.2.13}
   - {name: portly, host: 192.0.2.14, port: 70000}
   - {name: hosty, host: "not a host!"}
-  - {name: cabinet, host: 192.0.2.15, platform: batocera}
+  - {name: cabinet, host: 192.0.2.15, platform: retropie}
   - {name: pairy, host: 192.0.2.16, auth: paired}
 """
 
@@ -80,6 +80,34 @@ def test_include_systems_wrong_type_is_a_sentence_on_the_card(tmp_path: Path, ba
     assert "include_systems must be a list of system ids" in result.problems[0].sentence
 
 
+def test_batocera_platform(tmp_path: Path) -> None:
+    text = (
+        "devices:\n"
+        "  - {name: game-room, host: 192.0.2.12, platform: batocera, transport: zaparoo}\n"
+        "  - {name: den, host: 192.0.2.13, platform: batocera, strip_prefixes: [/userdata/roms, /media/share]}\n"
+        "  - {name: lab, host: 192.0.2.14, platform: batocera, strip_prefixes: []}\n"
+    )
+    result = load_devices(write(tmp_path, text))
+    assert result.problems == ()
+    game_room, den, lab = result.devices
+    assert (game_room.platform, game_room.transport, game_room.auth) == ("batocera", "zaparoo", "legacy")
+    assert game_room.strip_prefixes == ("/userdata/roms",)  # Batocera's ROM root unless the entry says otherwise
+    assert den.strip_prefixes == ("/userdata/roms", "/media/share")
+    assert lab.strip_prefixes == ()  # an explicit empty list means "use Zaparoo's relativePath"
+
+
+def test_batocera_still_needs_a_zaparoo_transport(tmp_path: Path) -> None:
+    text = "devices:\n  - {name: game-room, host: 192.0.2.12, platform: batocera, transport: emulationstation}\n"
+    result = load_devices(write(tmp_path, text))
+    assert result.devices == ()
+    assert "transport 'emulationstation' isn't known; use zaparoo." in result.problems[0].sentence
+
+
+def test_mister_gets_no_default_prefixes(tmp_path: Path) -> None:
+    (dev,) = load_devices(write(tmp_path, "devices:\n  - {name: x, host: example.com, platform: mister}\n")).devices
+    assert (dev.platform, dev.strip_prefixes) == ("mister", ())
+
+
 def test_bad_entry_does_not_block_others(tmp_path: Path) -> None:
     result = load_devices(write(tmp_path, MIXED))
     assert [d.name for d in result.devices] == ["office"]
@@ -89,7 +117,7 @@ def test_bad_entry_does_not_block_others(tmp_path: Path) -> None:
         "[a-z0-9-]",
         "already used",
         "1–65535",
-        "batocera isn't supported in v1",
+        "platform 'retropie' isn't known; use mister or batocera.",
         "auth: paired isn't implemented yet",
     ):
         assert needle in text
