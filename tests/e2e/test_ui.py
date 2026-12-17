@@ -313,3 +313,57 @@ def test_recent_shows_the_device_and_refreshes_live(fresh_server: str, open_page
     expect(page.locator(".tile", has_text="Gunstar Heroes")).to_contain_text("Family Room")
     assert page.evaluate("document.activeElement.classList.contains('tile')")
     no_console_problems(page)
+
+
+def chip(page: Page, key: str) -> Locator:
+    return page.locator(f'.chip[data-key="{key}"]')
+
+
+def test_pressing_the_active_chip_again_returns_to_all_games(fresh_server: str, open_page: OpenPage) -> None:
+    page = open_page(fresh_server)
+    expect(tiles(page).first).to_be_visible()
+    all_count = tiles(page).count()
+    headers = {"Content-Type": "application/json", "X-Cartridge": "1"}
+    found = page.request.get(f"{fresh_server}/api/games?q=gunstar").json()["games"]
+    assert page.request.post(f"{fresh_server}/api/favorites/{found[0]['id']}", headers=headers).status == 200
+
+    # A system chip: the first press narrows the grid, the second releases it.
+    chip(page, "system:SNES").click()
+    page.wait_for_function(
+        "n => { const t = [...document.querySelectorAll('.tile .tile-sub')];"
+        " return t.length > 0 && t.length < n && t.every(e => e.innerText === 'Super Nintendo'); }",
+        arg=all_count,
+    )
+    chip(page, "system:SNES").click()
+    expect(chip(page, "all")).to_have_attribute("aria-pressed", "true")
+    expect(chip(page, "system:SNES")).to_have_attribute("aria-pressed", "false")
+    page.wait_for_function(
+        "() => [...document.querySelectorAll('.tile .tile-sub')].some(e => e.innerText !== 'Super Nintendo')"
+    )
+    assert {t.locator(".tile-sub").inner_text() for t in tiles(page).all()} - {"Super Nintendo"}
+    expect(chip(page, "system:SNES")).to_be_focused()
+
+    # Favorites behaves the same way.
+    chip(page, "favorites").click()
+    expect(tiles(page)).to_have_count(1)
+    expect(tiles(page).first).to_contain_text("Gunstar Heroes")
+    chip(page, "favorites").click()
+    expect(chip(page, "all")).to_have_attribute("aria-pressed", "true")
+    expect(chip(page, "favorites")).to_have_attribute("aria-pressed", "false")
+    expect(tiles(page)).to_have_count(all_count)
+    no_console_problems(page)
+
+
+def test_pressing_all_games_twice_leaves_the_grid_alone(server: str, open_page: OpenPage) -> None:
+    page = open_page(server)
+    expect(tiles(page).first).to_be_visible()
+    page.wait_for_load_state("networkidle")  # no startup request may land in the window the test watches
+    before = tiles(page).count()
+    requests: list[str] = []
+    page.on("request", lambda r: requests.append(r.url) if "/api/games" in r.url else None)
+    chip(page, "all").click()
+    chip(page, "all").click()
+    expect(chip(page, "all")).to_have_attribute("aria-pressed", "true")
+    expect(tiles(page)).to_have_count(before)
+    assert requests == []
+    no_console_problems(page)

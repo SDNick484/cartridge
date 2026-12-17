@@ -654,6 +654,7 @@ sync, at concurrency 2.
     images.
   - At least 3 columns at 412 px with no horizontal scroll; more columns as the width grows.
   - Filter chips: systems (only those with present games), Favorites, Recently played, A–Z.
+    Pressing the active chip again releases it and returns to the all-games view.
   - "Only games for {device}" is on by default. Unavailable games are dimmed with a reason
     ("not on this device", "core not installed").
 - **Game sheet.**
