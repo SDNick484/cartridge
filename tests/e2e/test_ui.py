@@ -566,12 +566,14 @@ def test_stats_and_continue_playing_by_keyboard_in_tv_mode(server: str, open_pag
     expect(page.locator("#stats-sheet")).to_be_visible()
     page.locator('#stats-period [data-period="all"]').focus()
     page.keyboard.press("Enter")
-    expect(page.locator("#stats-sheet .stat-row").first).to_be_visible()
+    # A game row, not a Library system row: those are there in every period, so they say nothing about the answer.
+    expect(page.locator("#stats-sheet button.stat-row:not([data-system])").first).to_be_visible()
+    on_game_row = "document.activeElement.matches('button.stat-row:not([data-system])')"
     for _ in range(8):  # arrows walk from the period switch down to the first game
         page.keyboard.press("ArrowDown")
-        if page.evaluate("document.activeElement.classList.contains('stat-row')"):
+        if page.evaluate(on_game_row):
             break
-    assert page.evaluate("document.activeElement.classList.contains('stat-row')")
+    assert page.evaluate(on_game_row)
     page.keyboard.press("Enter")
     expect(page.locator("#game-sheet")).to_be_visible()
     page.keyboard.press("Escape")

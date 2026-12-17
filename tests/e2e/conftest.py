@@ -103,8 +103,10 @@ class Server:
         raise RuntimeError("simulator did not become ready")
 
     def _synced(self) -> bool:
-        with urllib.request.urlopen(f"{self.url}/api/config", timeout=2) as r:
-            return bool(json.load(r)["synced"])
+        """Every device that can sync has finished one: `synced` in /api/config is true after the first alone."""
+        with urllib.request.urlopen(f"{self.url}/api/devices", timeout=2) as r:
+            devices = [d for d in json.load(r) if d["state"] != "misconfigured"]
+        return bool(devices) and all(d["sync"] is not None and d["sync"]["last_good_at"] for d in devices)
 
     def stop(self) -> None:
         for proc in (self._proc, self._fakes):
