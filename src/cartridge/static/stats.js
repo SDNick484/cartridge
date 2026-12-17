@@ -5,6 +5,7 @@
 import { getJSON } from "./api.js";
 import { clear, el, openSheet } from "./dom.js";
 import { deviceByName } from "./devices.js";
+import { showSystem } from "./grid.js";
 
 const PERIODS = [
   ["7d", "7 days"],
@@ -87,7 +88,7 @@ function render(stats) {
   clear(ui.body);
   const { totals } = stats;
   if (totals.sessions === 0) {
-    ui.body.append(el("p", { class: "muted", text: "Nothing has been played in this period." }));
+    ui.body.append(el("p", { class: "muted", text: "Nothing has been played in this period." }), librarySection(stats.library));
     return;
   }
   ui.body.append(
@@ -100,6 +101,7 @@ function render(stats) {
     slices("Time by system", stats.systems, (s) => s.name),
     slices("Time by device", stats.devices, (d) => d.label),
     sessions(stats.recent),
+    librarySection(stats.library),
   );
 }
 
@@ -190,5 +192,84 @@ function sessions(items) {
         }),
       ),
     ),
+  );
+}
+
+// -- the Library section (spec 10): the whole library, whatever the period ---------------------
+
+/** One figure of the totals row: a number and what it counts. */
+function figure(value, label) {
+  return el("div", { class: "figure" }, el("span", { class: "figure-value", text: String(value) }), el("span", { class: "figure-label", text: label }));
+}
+
+/** A system row opens that system's grid, so it is a button (arrows reach it in TV mode). */
+function systemRow(system, max) {
+  const sub = `${plural(system.versions, "version", "versions")}, ${system.played} played, ${plural(system.favorites, "favorite", "favorites")}`;
+  return el(
+    "li",
+    {},
+    el(
+      "button",
+      { type: "button", class: "stat-row", dataset: { system: system.id }, on: { click: () => openSystem(system.id) } },
+      el("span", { class: "stat-name", text: system.name }),
+      el("span", { class: "stat-value", text: plural(system.games, "game", "games") }),
+      bar(system.games, max),
+      el("span", { class: "stat-sub", text: sub }),
+    ),
+  );
+}
+
+/** Closes the sheet, then opens the grid: after the close, so the focus the sheet hands back doesn't undo the grid's. */
+function openSystem(id) {
+  ui.dialog.addEventListener("close", () => showSystem(id), { once: true });
+  ui.dialog.close();
+}
+
+function deviceRow(device) {
+  const synced = device.last_good_sync_at ? `last synced ${when(device.last_good_sync_at)}` : "not synced yet";
+  return el(
+    "li",
+    {},
+    el(
+      "div",
+      { class: "stat-row" },
+      el("span", { class: "stat-name", text: device.label }),
+      el("span", { class: "stat-value", text: plural(device.games, "game", "games") }),
+      el("span", { class: "stat-sub", text: `${device.only_here} only here, ${synced}` }),
+    ),
+  );
+}
+
+function coversText(covers) {
+  const parts = [
+    `${covers.found} found`,
+    `${covers.uploaded} uploaded`,
+    `${covers.generated} generated`,
+    `${covers.not_looked_up} not yet looked up`,
+  ];
+  return `Covers: ${parts.join(", ")}.`;
+}
+
+function librarySection(library) {
+  const { totals } = library;
+  const max = Math.max(0, ...library.systems.map((s) => s.games));
+  return block(
+    "Library",
+    el("p", { class: "muted", text: "All of it, whatever the period above." }),
+    el(
+      "div",
+      { class: "figures" },
+      figure(totals.systems, totals.systems === 1 ? "system" : "systems"),
+      figure(totals.games, totals.games === 1 ? "game" : "games"),
+      figure(totals.versions, totals.versions === 1 ? "version" : "versions"),
+      figure(totals.favorites, totals.favorites === 1 ? "favorite" : "favorites"),
+      figure(totals.played, "played"),
+      figure(totals.never_played, "never played"),
+    ),
+    el("h4", { text: "By system" }),
+    el("ul", { class: "stat-list" }, library.systems.map((s) => systemRow(s, max))),
+    el("h4", { text: "By device" }),
+    el("ul", { class: "stat-list" }, library.devices.map(deviceRow)),
+    el("p", { class: "muted", text: coversText(library.covers) }),
   );
 }

@@ -401,6 +401,37 @@ class GroupPlay:
 PlayOrder = Literal["time", "sessions", "recent"]
 
 
+@dataclass(frozen=True)
+class LibrarySystemCount:
+    """What one system holds (spec 10): tiles, files, and how many tiles are played and favorites."""
+
+    id: str
+    name: str
+    games: int  # tiles
+    versions: int  # every offered file of those tiles that some device has
+    played: int
+    favorites: int
+
+
+@dataclass(frozen=True)
+class LibraryDeviceCount:
+    """Tiles a device has, and the tiles that no other device has."""
+
+    device: str
+    games: int
+    only: int
+
+
+@dataclass(frozen=True)
+class CoverCounts:
+    """Tiles by the cover they show: an upload, a found one, a generated tile, or nothing looked up yet."""
+
+    uploaded: int
+    found: int
+    generated: int
+    not_looked_up: int
+
+
 def fts_query(q: str) -> str | None:
     """Turn user text into a prefix-AND FTS5 query; every token is quoted so syntax can't leak."""
     tokens = [t for t in q.split() if t]
@@ -768,6 +799,58 @@ class Database:
             "GROUP BY s.id ORDER BY s.name, s.id"
         ).fetchall()
         return [SystemRow(**dict(r)) for r in rows]
+
+    # -- library counts (spec 10): the whole library, a handful of grouped queries and no loop over games ---------
+    # A tile is a group with an offered member that some device has present: the grid's own definition, so these
+    # counts and the grid's agree. The tile's "played" is the played filter's (`played_group`), its favorite is the
+    # favorites filter's (an offered, present member is a favorite).
+
+    _TILE_MEMBERS = (
+        "SELECT m.id, m.system_id, m.group_key FROM games m "
+        f"WHERE m.variant_rank IS NOT NULL AND {_present_anywhere('m')}"
+    )
+
+    def library_by_system(self) -> list[LibrarySystemCount]:
+        """Per system with games: tiles, versions, played tiles and favorite tiles, the largest system first."""
+        rows = self._conn.execute(
+            f"WITH v AS ({self._TILE_MEMBERS}), t AS ("
+            "SELECT v.group_key, MIN(v.system_id) AS system_id, COUNT(*) AS versions, "
+            f"MAX({played_group('v')}) AS played, MAX(v.id IN (SELECT game_id FROM favorites)) AS favorite "
+            "FROM v GROUP BY v.group_key) "
+            "SELECT s.id, s.name, COUNT(*) AS games, SUM(t.versions) AS versions, SUM(t.played) AS played, "
+            "SUM(t.favorite) AS favorites FROM t JOIN systems s ON s.id = t.system_id "
+            "GROUP BY s.id ORDER BY games DESC, s.name, s.id"
+        ).fetchall()
+        return [LibrarySystemCount(**dict(r)) for r in rows]
+
+    def library_by_device(self) -> list[LibraryDeviceCount]:
+        """Per device name that has any tile present: the tiles it has and the tiles only it has, by name."""
+        rows = self._conn.execute(
+            "WITH d AS (SELECT dm.device, m.group_key FROM device_media dm JOIN games m ON m.id = dm.game_id "
+            "WHERE dm.present = 1 AND m.variant_rank IS NOT NULL GROUP BY dm.device, m.group_key), "
+            "n AS (SELECT group_key, COUNT(*) AS devices FROM d GROUP BY group_key) "
+            "SELECT d.device, COUNT(*) AS games, SUM(n.devices = 1) AS only "
+            "FROM d JOIN n ON n.group_key = d.group_key GROUP BY d.device ORDER BY d.device"
+        ).fetchall()
+        return [LibraryDeviceCount(**dict(r)) for r in rows]
+
+    def library_covers(self) -> CoverCounts:
+        """Tiles by the cover they show, from the ``art`` table as it stands (nothing is fetched to fill it).
+
+        An uploaded cover on any member of the group wins, as it does when the cover is served; otherwise the
+        primary's row says: found, or none (the generated tile). A tile with no row has not been looked up.
+        """
+        r = self._conn.execute(
+            f"WITH t AS (SELECT DISTINCT group_key FROM ({self._TILE_MEMBERS})), k AS ("
+            "SELECT CASE WHEN EXISTS (SELECT 1 FROM games u JOIN art au ON au.game_id = u.id "
+            "WHERE u.group_key = t.group_key AND au.source = 'upload') THEN 'upload' "
+            "WHEN pa.status = 'found' THEN 'found' WHEN pa.status = 'none' THEN 'none' ELSE 'new' END AS kind "
+            "FROM t LEFT JOIN games p ON p.group_key = t.group_key AND p.is_primary = 1 "
+            "LEFT JOIN art pa ON pa.game_id = p.id) "
+            "SELECT COALESCE(SUM(kind = 'upload'), 0), COALESCE(SUM(kind = 'found'), 0), "
+            "COALESCE(SUM(kind = 'none'), 0), COALESCE(SUM(kind = 'new'), 0) FROM k"
+        ).fetchone()
+        return CoverCounts(int(r[0]), int(r[1]), int(r[2]), int(r[3]))
 
     # -- metadata (spec 6.3, 7.1, 10) ----------------------------------------------------------
 

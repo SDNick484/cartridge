@@ -188,6 +188,13 @@ async def test_stats_and_continue_are_read_only_routes(remote: httpx.AsyncClient
     assert [g["title"] for g in (await remote.get("/api/continue", headers=jwt_header())).json()][0] == "Contra"
     bad = await remote.get("/api/stats", params={"period": "1y"}, headers=jwt_header())
     assert bad.status_code == 400
+    # The library block is there, the same for every period, and it is the LAN app's answer.
+    blocks = [
+        (await remote.get("/api/stats", params={"period": p}, headers=jwt_header())).json()["library"]
+        for p in ("7d", "30d", "all")
+    ]
+    assert blocks[0] == blocks[1] == blocks[2] == stats["library"]
+    assert blocks[0]["totals"]["games"] > 0 and [s["games"] for s in blocks[0]["systems"]][0] > 0
 
 
 async def test_remote_has_the_same_ribbon(core: Core, lan: httpx.AsyncClient, remote: httpx.AsyncClient) -> None:

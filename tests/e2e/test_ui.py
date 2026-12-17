@@ -507,6 +507,57 @@ def test_stats_switch_the_period_and_open_a_game(server: str, open_page: OpenPag
     no_console_problems(page)  # the bars are sized through the style object: no CSP violation
 
 
+def test_stats_library_section_counts_and_opens_a_system(server: str, open_page: OpenPage) -> None:
+    page = open_page(server)
+    expect(tiles(page).first).to_be_visible()
+    page.locator("#stats-open").click()
+    sheet = page.locator("#stats-sheet")
+    # The Library section does not depend on the period: there is no play in a week, and it still shows.
+    page.locator('#stats-period [data-period="7d"]').click()
+    expect(sheet).to_contain_text("Nothing has been played in this period.")
+    library = sheet.locator(".stats-block", has=page.get_by_role("heading", name="Library", exact=True))
+    expect(library).to_be_visible()
+    figures = {
+        label: library.locator(".figure", has_text=label).locator(".figure-value")
+        for label in ("systems", "games", "versions", "favorites", "never played")
+    }
+    # The simulated devices: 3 systems, 7 games in 8 files; Super Metroid has two versions on one device.
+    expect(figures["systems"]).to_have_text("3")
+    expect(figures["games"]).to_have_text("7")
+    expect(figures["versions"]).to_have_text("8")
+    expect(figures["never played"]).to_have_text("4")
+    expect(library.locator("[data-system]")).to_have_count(3)
+    expect(library.locator('[data-system="SNES"]')).to_contain_text("3 games")
+    expect(library.locator('[data-system="Genesis"]')).to_contain_text("2 games")
+    expect(library).to_contain_text("Family Room")
+    expect(library).to_contain_text("1 only here")
+    expect(library).to_contain_text("Covers:")
+    # The period switch leaves it as it was.
+    page.locator('#stats-period [data-period="all"]').click()
+    expect(library.locator(".figure", has_text="games").locator(".figure-value")).to_have_text("7")
+
+    library.locator('[data-system="Genesis"]').click()
+    expect(sheet).not_to_be_visible()
+    expect(page.locator('#chips [data-key="system:Genesis"]')).to_have_attribute("aria-pressed", "true")
+    expect(tiles(page)).to_have_count(2)
+    no_console_problems(page)
+
+
+def test_stats_library_row_opens_a_system_that_is_not_on_the_ribbon(ribbon_server: str, open_page: OpenPage) -> None:
+    page = open_page(ribbon_server)
+    expect(tiles(page).first).to_be_visible()
+    page.locator("#search").fill("family only")  # a search is cleared when a system is opened
+    expect(tiles(page)).to_have_count(1)
+    page.locator("#stats-open").click()
+    page.locator('#stats-sheet [data-system="NES"]').click()
+    expect(page.locator("#stats-sheet")).not_to_be_visible()
+    expect(page.locator("#view-title")).to_have_text("NES")
+    expect(page.locator("#search")).to_have_value("")
+    expect(tiles(page)).to_have_count(2)  # Contra and Family Only Quest: the whole system, as the row counted
+    expect(page.locator("#view-back")).to_be_focused()
+    no_console_problems(page)
+
+
 def test_stats_and_continue_playing_by_keyboard_in_tv_mode(server: str, open_page: OpenPage) -> None:
     page = open_page(f"{server}/?tv=1", width=1280, height=720)
     expect(page.locator("#continue .card").first).to_be_visible()

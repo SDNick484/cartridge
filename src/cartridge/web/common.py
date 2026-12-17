@@ -309,7 +309,7 @@ def read_routes(core: Core, mode: Mode, *, ping_seconds: float = PING_SECONDS) -
         period = request.query_params.get("period", "30d")
         if period not in PERIOD_DAYS:
             raise _bad(f"period must be one of {', '.join(PERIOD_DAYS)}.")
-        return JSONResponse(stats_dto(core.catalog.stats(period)))
+        return JSONResponse(stats_dto(core.catalog.stats(period), core.catalog.library(), core.icons))
 
     async def continue_playing(request: Request) -> Response:
         return JSONResponse([played_dto(p) for p in core.catalog.continue_playing()])

@@ -291,6 +291,8 @@ async def test_no_response_leaks_a_path_or_host(core: Core, sim: Simulation) -> 
     assert by_label["lan /api/recent 200"] and by_label["remote /api/recent 200"]  # history was ingested
     for label in ("lan", "remote"):  # the stats walk ran over real sessions
         assert by_label[f"{label} /api/stats?period=all 200"]["totals"]["sessions"] > 4
+        library = by_label[f"{label} /api/stats?period=all 200"]["library"]  # walked for leaks with the rest
+        assert library["totals"]["games"] > 4 and library["systems"] and library["devices"]
         assert by_label[f"{label} /api/continue 200"]
     for label in ("lan", "remote"):  # the icon field was walked: a custom one and a bundled one
         urls = {s["id"]: s["icon_url"] for s in by_label[f"{label} /api/systems 200"]}

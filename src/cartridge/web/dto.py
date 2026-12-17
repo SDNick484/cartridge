@@ -13,6 +13,7 @@ from cartridge.catalog import (
     GameAbout,
     GameItem,
     GamePlay,
+    Library,
     PlayDevice,
     PlayedItem,
     RecentItem,
@@ -243,6 +244,47 @@ class StatsTotalsDTO(TypedDict):
     games: int
 
 
+class LibraryTotalsDTO(TypedDict):
+    systems: int
+    games: int
+    versions: int
+    favorites: int
+    played: int
+    never_played: int
+
+
+class LibrarySystemDTO(TypedDict):
+    id: str
+    name: str
+    icon_url: str
+    games: int
+    versions: int
+    played: int
+    favorites: int
+
+
+class LibraryDeviceDTO(TypedDict):
+    name: str
+    label: str
+    games: int
+    only_here: int
+    last_good_sync_at: str | None
+
+
+class LibraryCoversDTO(TypedDict):
+    uploaded: int
+    found: int
+    generated: int
+    not_looked_up: int
+
+
+class LibraryDTO(TypedDict):
+    totals: LibraryTotalsDTO
+    systems: list[LibrarySystemDTO]
+    devices: list[LibraryDeviceDTO]
+    covers: LibraryCoversDTO
+
+
 class StatsDTO(TypedDict):
     period: str
     totals: StatsTotalsDTO
@@ -251,6 +293,7 @@ class StatsDTO(TypedDict):
     systems: list[SystemTimeDTO]
     devices: list[DeviceTimeDTO]
     recent: list[SessionDTO]
+    library: LibraryDTO
 
 
 class ConfigDTO(TypedDict):
@@ -427,7 +470,45 @@ def played_dto(p: PlayedItem) -> PlayedDTO:
     )
 
 
-def stats_dto(s: Stats) -> StatsDTO:
+def library_dto(lib: Library, icons: IconStore) -> LibraryDTO:
+    t = lib.totals
+    return LibraryDTO(
+        totals=LibraryTotalsDTO(
+            systems=t.systems,
+            games=t.games,
+            versions=t.versions,
+            favorites=t.favorites,
+            played=t.played,
+            never_played=t.never_played,
+        ),
+        systems=[
+            LibrarySystemDTO(
+                id=x.id,
+                name=x.name,
+                icon_url=icons.url(x.id),
+                games=x.games,
+                versions=x.versions,
+                played=x.played,
+                favorites=x.favorites,
+            )
+            for x in lib.systems
+        ],
+        devices=[
+            LibraryDeviceDTO(
+                name=x.name, label=x.label, games=x.games, only_here=x.only_here, last_good_sync_at=x.last_good_sync_at
+            )
+            for x in lib.devices
+        ],
+        covers=LibraryCoversDTO(
+            uploaded=lib.covers.uploaded,
+            found=lib.covers.found,
+            generated=lib.covers.generated,
+            not_looked_up=lib.covers.not_looked_up,
+        ),
+    )
+
+
+def stats_dto(s: Stats, library: Library, icons: IconStore) -> StatsDTO:
     return StatsDTO(
         period=s.period,
         totals=StatsTotalsDTO(seconds=s.seconds, sessions=s.sessions, games=s.games),
@@ -447,6 +528,7 @@ def stats_dto(s: Stats) -> StatsDTO:
             )
             for r in s.recent
         ],
+        library=library_dto(library, icons),
     )
 
 

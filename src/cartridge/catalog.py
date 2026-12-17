@@ -39,6 +39,8 @@ from cartridge.db import (
     GroupingRow,
     GroupPlay,
     HistoryRow,
+    LibraryDeviceCount,
+    LibrarySystemCount,
     PlayedTile,
 )
 from cartridge.events import EventHub
@@ -165,6 +167,43 @@ class Stats:
     systems: list[SystemTime]
     devices: list[DeviceTime]
     recent: list[SessionItem]
+
+
+@dataclass(frozen=True)
+class LibraryTotals:
+    systems: int  # systems with at least one game
+    games: int  # tiles
+    versions: int  # every file
+    favorites: int
+    played: int  # tiles with a stored session: the played filter's own definition
+    never_played: int
+
+
+@dataclass(frozen=True)
+class LibraryDevice:
+    name: str
+    label: str
+    games: int
+    only_here: int  # tiles no other device has
+    last_good_sync_at: str | None
+
+
+@dataclass(frozen=True)
+class LibraryCovers:
+    uploaded: int
+    found: int
+    generated: int
+    not_looked_up: int
+
+
+@dataclass(frozen=True)
+class Library:
+    """The whole library (spec 10): independent of any period, and built only from what is stored."""
+
+    totals: LibraryTotals
+    systems: list[LibrarySystemCount]
+    devices: list[LibraryDevice]
+    covers: LibraryCovers
 
 
 @dataclass(frozen=True)
@@ -553,6 +592,43 @@ class Catalog:
                 SessionItem(r.device, r.game_id, r.title, r.system_id, r.started_at, r.ended_at, r.play_time)
                 for r in self.db.recent_sessions(since, STATS_RECENT)
             ],
+        )
+
+    # -- library counts (spec 10) --------------------------------------------------------------------
+
+    def library(self) -> Library:
+        """How big the library is, where it is and how much of it has been played: no period, no device call."""
+        systems = self.db.library_by_system()
+        games = sum(s.games for s in systems)
+        played = sum(s.played for s in systems)
+        counted: dict[str, LibraryDeviceCount] = {d.device: d for d in self.db.library_by_device()}
+        devices: list[LibraryDevice] = []
+        for name in self.registry.names():
+            info = self.registry.info(name)
+            have = counted.get(name)
+            state = self.sync_state(name)
+            devices.append(
+                LibraryDevice(
+                    name,
+                    info.label if info is not None else name,
+                    have.games if have else 0,
+                    have.only if have else 0,
+                    state.last_good_at if state else None,
+                )
+            )
+        covers = self.db.library_covers()
+        return Library(
+            LibraryTotals(
+                len(systems),
+                games,
+                sum(s.versions for s in systems),
+                sum(s.favorites for s in systems),
+                played,
+                games - played,
+            ),
+            systems,
+            devices,
+            LibraryCovers(covers.uploaded, covers.found, covers.generated, covers.not_looked_up),
         )
 
     def continue_playing(self, limit: int = CONTINUE_LIMIT) -> list[PlayedItem]:

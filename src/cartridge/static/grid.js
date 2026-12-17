@@ -178,6 +178,20 @@ function openFromOthers(system) {
   ui.back.focus();
 }
 
+/**
+ * Opens a system's grid from outside the grid (a Library row on the Stats sheet). The search and the Favorites and
+ * Played narrowing are cleared first, so the grid shows the whole system the row counted. A system that is not on the
+ * ribbon opens as it does from the Others page.
+ */
+export function showSystem(id) {
+  const system = systems.find((s) => s.id === id);
+  query = "";
+  ui.search.value = "";
+  setView(`system:${id}`, !system?.pinned);
+  setNarrowing({ favorites: false, played: "" }); // draws the controls and reloads
+  if (!system?.pinned) ui.back.focus();
+}
+
 function backToOthers() {
   const id = view.slice("system:".length);
   setView("others");
