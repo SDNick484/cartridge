@@ -6,6 +6,7 @@
 
 import { ApiFailure, del, getJSON, newRequestId, postJSON, putImage } from "./api.js";
 import { bus, confirmSheet, el, emit, openSheet, toast } from "./dom.js";
+import { canReadClipboardImage, imageFromPaste, readClipboardImage } from "./clipboard.js";
 import { deviceByName, getSelected, stateText } from "./devices.js";
 import { REASONS, surprise } from "./grid.js";
 import { duration } from "./stats.js";
@@ -32,6 +33,12 @@ export function initSheet(elements, { isRemote }) {
   ui.coverChange.addEventListener("click", () => ui.coverFile.click());
   ui.coverFile.addEventListener("change", uploadCover);
   ui.coverAuto.addEventListener("click", useAutomaticCover);
+  ui.coverPaste = document.getElementById("cover-paste");
+  ui.coverPasteHint = document.getElementById("cover-paste-hint");
+  if (!remote) {
+    ui.coverPaste.addEventListener("click", pasteCoverButton);
+    document.addEventListener("paste", onPaste);
+  }
   ui.dialog.addEventListener("close", () => {
     current = null;
     selectedId = null;
@@ -352,6 +359,15 @@ function renderCover(version) {
   ui.coverChange.disabled = uploading;
   ui.coverAuto.hidden = !version.uploaded_cover;
   ui.coverAuto.disabled = uploading;
+  renderPasteControls();
+}
+
+/** Paste cover shows only where the browser can read the clipboard; elsewhere a hint says an image can be pasted. */
+function renderPasteControls() {
+  const readable = canReadClipboardImage();
+  ui.coverPaste.hidden = !readable;
+  ui.coverPaste.disabled = uploading;
+  ui.coverPasteHint.hidden = readable;
 }
 
 function setCoverStatus(text) {
@@ -433,6 +449,12 @@ async function uploadCover() {
   const file = ui.coverFile.files?.[0];
   ui.coverFile.value = ""; // picking the same file again still fires a change
   if (!file || !current || uploading) return;
+  await sendCover(file);
+}
+
+/** The one upload path: a chosen file and a pasted image both come here, for the selected version. */
+async function sendCover(file) {
+  if (!current) return;
   const game = current;
   const version = selectedVersion();
   if (!COVER_TYPES.includes(file.type)) {
@@ -471,4 +493,51 @@ async function useAutomaticCover() {
     uploading = false;
     if (current) render();
   }
+}
+
+// -- paste --------------------------------------------------------------------------------------
+
+const NO_IMAGE_MESSAGE = "Copy the image itself, not its address, then paste.";
+
+/** A paste is for the open LAN sheet only: not in the remote app, not in TV mode, not into a text field. */
+function pasteIsForCover(target) {
+  if (remote || !ui.dialog.open || document.body.classList.contains("tv")) return false;
+  return !(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target?.isContentEditable);
+}
+
+/** Sends a pasted image (or says why it can't); a Blob from the clipboard read or a File from a paste event. */
+function receivePasted(image) {
+  if (!current) return;
+  if (uploading) {
+    setError("A cover is already uploading; wait for it to finish.");
+    return;
+  }
+  if (!image) {
+    setError(NO_IMAGE_MESSAGE);
+    return;
+  }
+  if (!COVER_TYPES.includes(image.type)) {
+    const kind = image.type.replace(/^image\//, "").toUpperCase() || "an unknown type";
+    setError(`A cover must be a PNG, JPEG or WebP image; the clipboard holds ${kind}.`);
+    return;
+  }
+  setError("");
+  sendCover(image);
+}
+
+function onPaste(event) {
+  if (!pasteIsForCover(event.target)) return;
+  receivePasted(imageFromPaste(event));
+}
+
+async function pasteCoverButton() {
+  if (!current || uploading) return;
+  let image = null;
+  try {
+    image = await readClipboardImage();
+  } catch {
+    setError("The browser wouldn't read the clipboard. Copy the image, then press Ctrl+V with this sheet open.");
+    return;
+  }
+  receivePasted(image);
 }
