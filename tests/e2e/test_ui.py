@@ -8,7 +8,7 @@ import uuid
 from collections.abc import Callable
 
 import pytest
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Locator, Page, Route, expect
 
 from cartridge.sim.fake_zaparoo import tiny_png
 
@@ -670,4 +670,27 @@ def test_upload_a_cover_then_use_the_automatic_one(fresh_server: str, open_page:
     open_game(page, "Sonic the Hedgehog")
     expect(page.locator("#sheet-cover")).to_be_hidden()
     expect(page.locator("#play")).to_be_focused()
+    no_console_problems(page)
+
+
+def test_a_late_answer_to_opening_the_sheet_does_not_undo_an_upload(fresh_server: str, open_page: OpenPage) -> None:
+    page = open_page(fresh_server)
+    expect(page.locator(".tile", has_text="Sonic the Hedgehog").first).to_be_visible()
+    held: list[Route] = []
+    page.route(re.compile(r"/api/games/[a-z2-7]{16}$"), lambda route: held.append(route))  # the sheet's own read
+    open_game(page, "Sonic the Hedgehog")
+    with page.expect_file_chooser() as chooser:
+        page.locator("#cover-change").click()
+    chooser.value.set_files({"name": "cover.png", "mimeType": "image/png", "buffer": tiny_png(8, 8)})
+    uploaded = re.compile(r"^/art/[a-z2-7]{16}\?v=[0-9a-f]{8}$")
+    expect(page.locator("#sheet-art")).to_have_attribute("src", uploaded)
+    assert len(held) == 1
+    body = held[0].fetch().json()  # answered only now, with what it would have said before the upload
+    body["art_url"] = body["art_url"].split("?")[0]
+    for version in body["variants"]:
+        version.update(art_url=version["art_url"].split("?")[0], uploaded_cover=False)
+    held[0].fulfill(json=body)
+    page.wait_for_timeout(300)
+    expect(page.locator("#sheet-art")).to_have_attribute("src", uploaded)
+    expect(page.locator("#cover-auto")).to_be_visible()
     no_console_problems(page)

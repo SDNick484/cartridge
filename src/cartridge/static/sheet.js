@@ -17,6 +17,7 @@ let selectedId = null;
 let busy = false;
 let favoriteChanged = false;
 let uploading = false;
+let edits = 0; // counts the changes made from this sheet, so an older read never replaces a newer answer
 
 const COVER_TYPES = ["image/png", "image/jpeg", "image/webp"];
 
@@ -50,9 +51,10 @@ export async function openGame(game, preferredId = null, { viaSurprise: picked =
   setError("");
   render();
   openSheet(ui.dialog);
+  const before = ++edits;
   try {
     const fresh = await getJSON(`/api/games/${encodeURIComponent(game.id)}`);
-    if (current && current.id === game.id) {
+    if (current && current.id === game.id && edits === before) {
       current = fresh;
       if (!versionsOf(fresh).some((v) => v.id === selectedId)) selectedId = fresh.id;
       render();
@@ -302,6 +304,7 @@ async function toggleStar() {
   const path = `/api/favorites/${encodeURIComponent(version.id)}`;
   try {
     await (want ? postJSON(path) : del(path));
+    edits += 1;
     favoriteChanged = true;
     if (current && current.id === game.id) {
       const variants = versionsOf(current).map((v) => (v.id === version.id ? { ...v, favorite: want } : v));
@@ -354,6 +357,7 @@ async function play() {
 /** The server's answer to a cover change is the whole game: the sheet and its tile take the new art_url. */
 function coverChanged(game, fresh) {
   if (current && current.id === game.id && fresh) {
+    edits += 1;
     current = fresh;
     if (!versionsOf(fresh).some((v) => v.id === selectedId)) selectedId = fresh.id;
   }
