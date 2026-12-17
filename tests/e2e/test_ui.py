@@ -87,7 +87,12 @@ def test_filter_and_search(server: str, open_page: OpenPage) -> None:
     expect(tiles(page).first).to_be_visible()
     all_count = tiles(page).count()
     page.locator('.chip[data-key="system:SNES"]').click()
-    page.wait_for_function(f"document.querySelectorAll('.tile').length < {all_count}")
+    # Wait for the filtered grid itself: the tile count also drops while the grid is being redrawn.
+    page.wait_for_function(
+        "n => { const t = [...document.querySelectorAll('.tile .tile-sub')];"
+        " return t.length > 0 && t.length < n && t.every(e => e.innerText === 'Super Nintendo'); }",
+        arg=all_count,
+    )
     systems = {t.locator(".tile-sub").inner_text() for t in tiles(page).all()}
     assert systems == {"Super Nintendo"}
     page.locator('.chip[data-key="all"]').click()
