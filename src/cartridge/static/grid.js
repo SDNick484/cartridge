@@ -108,7 +108,19 @@ export async function loadChips() {
     ...systems.filter((s) => s.pinned).map((s) => [`system:${s.id}`, s.name, s.icon_url]),
     ...(others ? [["others", "Others"]] : []),
   ];
-  ui.chips.replaceChildren(...chips.map(([key, label, icon]) => makeChip(key, label, icon)));
+  ui.chips.replaceChildren(...chips.map(([key, label, icon]) => makeChip(key, label, icon)), editRibbonButton());
+}
+
+/** The control that opens the ribbon editor (ribbon.js listens for it); LAN app only, since the remote one is read-only. */
+function editRibbonButton() {
+  if (remote) return null;
+  return el("button", { type: "button", class: "btn edit-ribbon", text: "Edit ribbon", on: { click: () => emit("edit-ribbon") } });
+}
+
+/** The ribbon changed (saved here, or in another browser): draw its chips again and reload what the view shows. */
+export async function reloadRibbon() {
+  await loadChips();
+  reload();
 }
 
 /**
@@ -160,7 +172,7 @@ function setView(key, viaOthers = false) {
   view = key;
   fromOthers = viaOthers;
   const active = activeKey();
-  for (const chip of ui.chips.children) chip.setAttribute("aria-pressed", String(chip.dataset.key === active));
+  for (const chip of ui.chips.querySelectorAll("[data-key]")) chip.setAttribute("aria-pressed", String(chip.dataset.key === active));
 }
 
 function chooseView(key) {
@@ -209,7 +221,7 @@ function renderOthersChrome() {
   if (page) {
     const cards = systems.filter((s) => !s.pinned).map(makeCard);
     ui.others.replaceChildren(
-      el("h2", { text: "Other systems" }),
+      el("div", { class: "others-head" }, el("h2", { text: "Other systems" }), editRibbonButton()),
       cards.length
         ? el("div", { class: "system-cards" }, ...cards)
         : el("p", { class: "muted", text: "Every system is on the ribbon." }),

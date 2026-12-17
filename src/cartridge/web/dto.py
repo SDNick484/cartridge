@@ -301,6 +301,7 @@ class ConfigDTO(TypedDict):
     version: str
     devices_configured: int
     synced: bool
+    ribbon_stored: bool  # a ribbon chosen in the browser is in effect (so "Reset to default" means something)
 
 
 def sync_dto(s: SyncState) -> SyncDTO:
@@ -539,6 +540,7 @@ def config_dto(core: Core, mode: Mode) -> ConfigDTO:
         version=__version__,
         devices_configured=sum(1 for n in names if core.registry.target(n) is not None),
         synced=any((s := core.catalog.sync_state(n)) is not None and s.last_good_at is not None for n in names),
+        ribbon_stored=core.catalog.ribbon_stored,
     )
 
 

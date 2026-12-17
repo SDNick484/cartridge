@@ -41,6 +41,7 @@ async function request(method, path, body) {
 
 export const getJSON = (path) => request("GET", path);
 export const postJSON = (path, body = {}) => request("POST", path, body);
+export const putJSON = (path, body = {}) => request("PUT", path, body);
 export const del = (path) => request("DELETE", path, {});
 
 /**
@@ -76,7 +77,7 @@ export function putImage(path, file, onProgress = () => {}) {
   });
 }
 
-const EVENT_TYPES = ["hello", "device", "sync.started", "sync.finished"];
+const EVENT_TYPES = ["hello", "device", "sync.started", "sync.finished", "ribbon"];
 const BACKOFF_START_MS = 1000;
 const BACKOFF_MAX_MS = 30000;
 

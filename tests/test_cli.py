@@ -149,6 +149,41 @@ async def test_check_is_quiet_when_every_ribbon_id_exists(sim: Simulation, tmp_p
     assert "systems: Genesis, NES, SNES" in out  # the ids to put in the setting
 
 
+def ribbon_line(out: str) -> str:
+    (line,) = [ln for ln in out.splitlines() if ln.startswith("ribbon:")]
+    return line
+
+
+async def test_check_says_which_ribbon_is_in_effect(sim: Simulation, tmp_path: Path) -> None:
+    path = sim.write_devices(tmp_path / "devices.yaml")
+    env = cli_env(tmp_path, REMOTE_ENABLED="0", DEVICES_FILE=str(path), RIBBON_SYSTEMS="snes,genesis")
+    _, out, _ = await run_cli("check", env=env)
+    assert ribbon_line(out) == "ribbon: the default from the config file (snes, genesis); none is chosen in the browser"
+    _, out, _ = await run_cli("check", env=cli_env(tmp_path, REMOTE_ENABLED="0", DEVICES_FILE=str(path)))
+    assert "the default from the config file (every system)" in ribbon_line(out)
+
+    db = Database.open(tmp_path / "data" / "cartridge.db")
+    db.set_setting("ribbon", ["NES", "Saturn"], "2026-11-07T10:00:00Z")
+    db.close()
+    db_file = tmp_path / "data" / "cartridge.db"
+    before = (db_file.stat().st_mtime_ns, db_file.read_bytes())
+    code, out, _ = await run_cli("check", env=env)
+    assert code == 0, out
+    assert ribbon_line(out) == (
+        "ribbon: chosen in the browser (nes, saturn); the setting in the config file is only the default"
+    )
+    # a stored ribbon is what is checked against the devices' systems, not RIBBON_SYSTEMS
+    (line,) = [ln for ln in out.splitlines() if "names a system no device reports" in ln]
+    assert line.startswith("The ribbon chosen in the browser names a system no device reports: saturn.")
+    assert (db_file.stat().st_mtime_ns, db_file.read_bytes()) == before  # check only reads
+
+    db = Database.open(db_file)
+    db.set_setting("ribbon", [], "2026-11-07T10:00:00Z")
+    db.close()
+    _, out, _ = await run_cli("check", env=env)
+    assert "ribbon: chosen in the browser (every system)" in ribbon_line(out)
+
+
 async def test_serve_refuses_a_malformed_ribbon(tmp_path: Path) -> None:
     code, out, err = await run_cli("serve", env=cli_env(tmp_path, REMOTE_ENABLED="0", RIBBON_SYSTEMS="SNES,,PSX"))
     assert code == 2 and "RIBBON_SYSTEMS has an empty item" in err and out == ""

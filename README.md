@@ -199,20 +199,26 @@ Set these in `/etc/conf.d/cartridge` (or the environment of `cartridge serve`).
 | `DEVICES_FILE` | `/etc/cartridge/devices.yaml` | The device list |
 | `ART_ONLINE` | `1` | `0` never fetches artwork from the internet |
 | `SYNC_INTERVAL_HOURS` | `6` | How often each device's catalog is synced |
-| `RIBBON_SYSTEMS` | none (every system) | The systems on the ribbon, in order; see Choosing the ribbon |
+| `RIBBON_SYSTEMS` | none (every system) | The default ribbon, in order, until one is chosen in the browser; see Choosing the ribbon |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` |
 
 ## Choosing the ribbon
 
-A real MiSTer reports dozens of systems, so the ribbon at the top can run a long way. Name the ones you play in `/etc/conf.d/cartridge`, in the order you want them:
+A real MiSTer reports dozens of systems, so the ribbon at the top can run a long way. Choose the ones you play, in the order you want them, from the browser: press **Edit ribbon** at the end of the ribbon (it is also at the top of the **Others** page). The editor lists every system with its picture, name and game count. Check the ones to show, move the checked ones with **Move up** and **Move down**, and press **Save**. The ribbon and the home grid change at once, with no restart and no reload, and any other browser that has Cartridge open follows. **Cancel** throws your changes away, and **Reset to default** (shown once you have saved a ribbon) asks first and then goes back to the default below. With nothing checked, every system is on the ribbon. The editor works with a keyboard and with a TV remote in TV mode (Enter on a checkbox toggles it), and fits a phone.
+
+The ribbon then shows A–Z, Favorites, Recently played, those systems, and an **Others** chip. The home grid lists only games from the ribbon's systems, and **Others** opens a page with a card for every other system (its name, maker and game count); a card opens that system's grid, and Back returns to the list. Search, Favorites and Recently played still cover the whole library, so a game from an Others system is found by name, shows when starred and shows after it was played. With every system on the ribbon there is no Others chip.
+
+The choice is one per install, shared by every browser and device, and it is kept in Cartridge's database, so it survives a restart. Only the LAN address can change it: the remote address shows your ribbon but has no editor. Saves are limited to a burst of 10, then one every 5 seconds.
+
+### The default: `RIBBON_SYSTEMS`
+
+Until you save a ribbon in the browser, the one in effect is the default from `/etc/conf.d/cartridge`:
 
 ```sh
 RIBBON_SYSTEMS=SNES,Genesis,PSX,Arcade
 ```
 
-The ribbon then shows A–Z, Favorites, Recently played, those systems, and an **Others** chip. The home grid lists only games from the ribbon's systems, and **Others** opens a page with a card for every other system (its name, maker and game count); a card opens that system's grid, and Back returns to the list. Search, Favorites and Recently played still cover the whole library, so a game from an Others system is found by name, shows when starred and shows after it was played. With the setting unset or empty, every system is on the ribbon and there is no Others chip.
-
-Ids are the system ids Zaparoo reports (`SNES`, `Genesis`, `Arcade`), not the display names. Find them on the Others page (each card shows its id) or with `cartridge check`, which prints the ids the devices report and, when the setting names one no device reports, a line saying which. Case and spaces do not matter, a repeated id is ignored, and an id no device reports is left off rather than stopping the service; an empty item (`SNES,,PSX`) does stop it, with a sentence saying what to fix. The setting is one per install, shared by every browser and device, and it is read at start-up: run `rc-service cartridge restart` after changing it.
+Ids are the system ids Zaparoo reports (`SNES`, `Genesis`, `Arcade`), not the display names. Find them on the Others page (each card shows its id) or with `cartridge check`, which says which ribbon is in effect (the one chosen in the browser, or this default), prints the ids the devices report and, when the ribbon names one no device reports, a line saying which. Case and spaces do not matter, a repeated id is ignored, and an id no device reports is left off rather than stopping the service; an empty item (`SNES,,PSX`) does stop it, with a sentence saying what to fix. Unset or empty means every system. This setting is read at start-up: run `rc-service cartridge restart` after changing it. While a ribbon saved in the browser is in effect the setting is not used; **Reset to default** removes the saved ribbon and brings it back exactly as it was.
 
 ## Icons
 

@@ -378,6 +378,7 @@ art(game_id PK, source, rank, file, content_type, etag, status, fetched_at, retr
                                                 -- source: share|zaparoo|libretro|none (§8.1)
                                                 -- or upload (§8.4): file relative to uploads/
 sync_runs(id PK, device, started_at, finished_at, status, seen, added, missing, error)
+settings(key PK, value, changed_at)             -- what a person chose in the browser; value is JSON
 ```
 
 - **Games are never deleted.** A game not seen on a device in the latest sync gets
@@ -393,6 +394,11 @@ sync_runs(id PK, device, started_at, finished_at, status, seen, added, missing, 
   players a row names; `game_tags` holds each top-level genre and each arcade board with its label.
   A field a row is silent on keeps what another device's row said, so a device that sends no tags
   never erases them; a kind of tag a row has (its genres, its boards) replaces that kind.
+- Migration 6 added `settings`: one row per setting a person changes from the browser, `value`
+  as JSON and `changed_at` as the time of the write. Today the one key is `ribbon`, a JSON list
+  of system ids in ribbon order (§10). A row that is not there means the setting was never
+  chosen, and the default applies; the table is empty on a new or upgraded install. A value
+  that does not decode, or is not a list of text, counts as not chosen.
 - `variant_rank` is a member's place among its group's offered members (0 is the primary,
   and `is_primary` mirrors it); NULL means not offered. Migration 2 added the four columns
   and made every existing game a group of its own (`group_key = id`), and so does inserting
@@ -806,6 +812,8 @@ sync, at concurrency 2.
      `image/*` instead, and the route narrows it to PNG, JPEG or WebP with a 415. Every
      other guard applies unchanged, and no other route accepts a non-JSON body. The form
      and text types a page can send without a preflight are refused on every route.
+   - The ribbon routes (`PUT` and `DELETE /api/ribbon`, §10) are ordinary JSON writes: every
+     guard applies unchanged, and the remote app has neither route.
    - No CORS headers are ever sent.
    - **`/healthz`** answers `{"status": "ok"}` (200) or `{"status": "not_ready"}` (503), plus
      `"commit"` on both: the full 40-character SHA on the first line of the `COMMIT` file beside
@@ -823,6 +831,11 @@ sync, at concurrency 2.
    - Cover uploads (§8.4): one shared bucket, burst 10, then 1 every 5 s, answering 429
      `rate_limited` with `Retry-After` and a message that says how long to wait. Removing a
      cover is not limited.
+   - Settings written from the browser (§10, today the ribbon): one shared bucket, burst 10,
+     then 1 every 5 s, answering 429 `rate_limited` with `Retry-After` and a message that says
+     how long to wait. It is taken first, before the body is read, so a refused body costs a
+     token too; `PUT` and `DELETE` share it, and a later setting's write route takes from the
+     same bucket (`take_settings_write`).
 7. **Logging.** Logs go to stderr through `logsafe` (IPs and MACs redacted), with no
    request bodies (an uploaded cover's bytes included). Systemd/OpenRC captures them. Every line starts with a UTC timestamp (ISO 8601, to the
    second). `httpx` and `httpcore` log at WARNING unless `LOG_LEVEL=DEBUG`. A device that stays unreachable
@@ -919,7 +932,9 @@ sync, at concurrency 2.
   - `RIBBON_SYSTEMS` (§14) is a comma-separated list of system ids in the order they should
     appear on the ribbon, for example `SNES,Genesis,PSX,Arcade`. One setting per install, for
     both apps. Unset or empty means every system is on the ribbon, as before, and there is no
-    Others chip. Ids match without regard to case or surrounding spaces, and duplicates are
+    Others chip. **It is the default:** a ribbon chosen in the browser (below) is stored in
+    `settings` and wins while it exists; removing it brings `RIBBON_SYSTEMS` back exactly as it
+    was, and changing the file has no effect while a stored ribbon is in use. Ids match without regard to case or surrounding spaces, and duplicates are
     dropped. An id no device reports is not a start-up error (a device may not have synced yet):
     it is left off, and `cartridge check` prints one line naming it and the ids that exist (it also
     lists the ids the devices report). Each card on the Others page shows its id. An
@@ -966,8 +981,62 @@ sync, at concurrency 2.
     to the list. Pressing Others again releases to the all-games view, as for any chip. Typing
     a search from the Others page returns to the whole-library search. Surprise me on the list
     picks from the whole library. The view is not kept over a reload, like the other views.
-  - No write route, no stored state; the cards are plain buttons, so the TV navigation
-    reaches them.
+  - The cards are plain buttons, so the TV navigation reaches them.
+  - **Choosing the ribbon from the browser (LAN app only).**
+    - *Storage.* One `settings` row, key `ribbon` (§6.3), its value the list of system ids in
+      order, stored as the catalog spells them (`SNES`, not `snes`). A stored empty list is a
+      choice, and it means every system is on the ribbon. `Catalog` keeps the ribbon in effect in
+      one place, written by a store, a reset and start-up, so the next `/api/systems`,
+      `/api/games?pinned=1`, `/api/games/random?pinned=1` and `/api/facets` follow it without a
+      restart. An id whose system has since gone (no device has its games) stays stored and is
+      skipped, never an error. `cartridge check` prints one line saying which ribbon is in
+      effect (chosen in the browser, or the default from the config file) and checks the ids of
+      that one against what the devices report.
+    - *Routes* (LAN only, in `WRITE_SPECS`, §9.5). `PUT /api/ribbon` with
+      `{"systems": ["SNES", "Genesis"]}` stores the list in that order and answers
+      `{"systems": [...], "stored": true}` (the ids as the catalog spells them).
+      `DELETE /api/ribbon` takes no body, removes the stored ribbon and answers
+      `{"stored": false}`. Both answer 429 first when the settings bucket (§9.6) is empty. The
+      body is read with a limit of 16 KB, not the 4 KB of the other JSON writes.
+    - *Checks of `PUT`, in this order, each with its own error:*
+
+      | # | Check | Failure: HTTP, `code` |
+      |---|---|---|
+      | 1 | Guards (§9.5) | 403 `bad_request` |
+      | 2 | Settings rate limit (§9.6), before the body is read | 429 `rate_limited` (+ `Retry-After`) |
+      | 3 | The body is JSON, an object, with exactly the key `systems`, a list of text | 400 `bad_request` |
+      | 4 | At most 200 ids | 400 `too_many_systems` |
+      | 5 | Every id is a system with games, compared without case | 400 `unknown_system` |
+      | 6 | No id twice (compared without case) | 400 `duplicate_system` |
+
+      An empty list passes every check. `DELETE` answers 404 `no_ribbon` when nothing is stored
+      (another browser reset it first), and 400 `bad_request` for a body.
+    - *Live update.* A store or a reset publishes one event on the SSE stream (§10 Live
+      updates), `ribbon`, whose data is `{}`. Every open browser, on either app, reads
+      `/api/systems` again and redraws the ribbon and the grid; the event carries no ids.
+    - *Read side.* `GET /api/config` adds `ribbon_stored: bool`: true while a stored ribbon is in
+      effect, so the editor offers Reset only then. Nothing else from the config file reaches
+      the browser: the ids are the ones `/api/systems` already returns.
+    - *Editor.* An **Edit ribbon** button ends the ribbon and heads the Others page (a plain
+      button, not a chip: it is not a view). It opens a sheet that reads `/api/systems` and
+      `/api/config` when it opens and lists every system with games: a checkbox (on the
+      ribbon), the system's icon, its name and its game count. The systems on the ribbon come
+      first in ribbon order, each with **Move up** and **Move down** (disabled at the ends);
+      the rest follow in the default order. Checking a system puts it last on the ribbon;
+      unchecking removes it. Nothing is sent until **Save**, which sends the checked ids in
+      order and closes the sheet; **Cancel** (and Escape and Backspace) discards.
+      With none checked the sheet says so: every system is on the ribbon. **Reset to default**
+      shows only when `ribbon_stored` is true, asks first, then deletes the stored ribbon.
+      A refusal shows its message in the sheet and keeps it open with Save enabled.
+    - *Keyboard and D-pad.* Every control is a real checkbox or button, so Tab and the
+      arrows reach them; Enter on a checkbox toggles it (a D-pad's OK is Enter), focus stays
+      on the row that was acted on, and when a Move button reaches an end, focus goes to
+      the row's other button. The rows wrap on a phone (the name takes the line, the buttons
+      sit under it) and the sheet never scrolls sideways.
+    - *Rows are built apart.* One function draws a row from a system and its state, so a
+      control that belongs to one system is one more child of the row.
+    - Not in scope: a ribbon per browser or per person, hiding a system from the whole app,
+      renaming systems. The remote app shows the stored ribbon and has no editor.
 - **Game sheet.**
   - Art, title, system, which devices have it, and a star.
   - A game with one offered version looks as above. With several, a **Version** picker (one
@@ -1065,7 +1134,8 @@ sync, at concurrency 2.
     so arrows reach it and Enter picks; focus stays on the picked button.
   - Every control is reachable without a pointer.
 - **Live updates.** One SSE stream (`/api/events`) carries device status, now-playing and
-  sync events, and the client reconnects with backoff.
+  sync events, and the client reconnects with backoff. The `ribbon` event (data `{}`) says the
+  ribbon changed; the page reads it again.
 - **Look.**
   - A dark "arcade" palette of its own, set in the implementation with the frontend-design
     skill.
@@ -1165,6 +1235,17 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
     `show_unavailable`, counted by group), `/api/systems` order and `pinned` on both apps,
     unchanged answers with no ribbon, and the `cartridge check` line for an unknown id. A browser
     test pins two simulator systems and walks the ribbon, the home grid, search and Others.
+  - **Choosing the ribbon (§10):** the migration (an upgraded database gains `settings`); store,
+    read, replace, delete and a value that does not decode; the catalog (stored beats configured,
+    a delete falls back, an empty stored list means every system, a gone system is skipped, the
+    answer survives a restart); each refusal of `PUT` with its status and `code`; every guard on
+    both routes (the tests that iterate `LAN_WRITE_ROUTES`); the remote app answering 404 for both
+    and showing the stored ribbon; the rate limit (shared by both routes, separate from the cover
+    bucket); the SSE event on both apps and no event for a refusal; no body in the log; `/api/config`
+    and the leak test over every answer; the `cartridge check` line. Browser tests open the editor,
+    take one system off, move another, save, and see the ribbon and the home grid change with no
+    reload; cancel, and reset with its confirmation; a second browser follows; a D-pad walk; and a
+    phone-width layout with an error shown.
   - **System icons (§10):** every id in `SYSTEM_COLORS` and `Arcade` maps to an existing file, an
     unknown id to the generic one; every bundled SVG parses, has only drawing elements, no script,
     external reference or embedded raster, and is small; the icons match the package data of
@@ -1301,7 +1382,7 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
   | `ART_ONLINE` | `1` |
   | `ART_SHARE_DIR` | — (share reader off) |
   | `SYNC_INTERVAL_HOURS` | `6` |
-  | `RIBBON_SYSTEMS` | — (every system) |
+  | `RIBBON_SYSTEMS` | unset, meaning every system; it is the default, used while no ribbon is chosen in the browser (§10) |
   | `LOG_LEVEL` | — |
 - **Project tooling:**
   - Python ≥ 3.11, `pyproject.toml` (setuptools), package `cartridge` with console script

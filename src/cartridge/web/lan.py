@@ -30,7 +30,7 @@ from starlette.routing import BaseRoute, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from cartridge.art import EXTENSIONS, MAX_BYTES, sniff
-from cartridge.catalog import SyncRateLimited
+from cartridge.catalog import RIBBON_MAX, SyncRateLimited
 from cartridge.core import Core
 from cartridge.errors import ApiError
 from cartridge.ids import is_game_id
@@ -61,6 +61,7 @@ FORWARDED_HEADERS = frozenset(
 SAFE_METHODS = frozenset({"GET", "HEAD"})
 WILDCARD_BINDS = frozenset({"", "0.0.0.0", "::"})
 MAX_BODY = 4096
+RIBBON_BODY = 16384  # 200 ids at up to 64 characters would not fit MAX_BODY
 UPLOAD_PATH = re.compile(r"/api/games/[^/]+/art")  # with PUT: the one route whose body isn't JSON (spec 9.5)
 
 # (path, methods, handler name): the one table write_routes() builds from and LAN_WRITE_ROUTES lists,
@@ -71,6 +72,7 @@ WRITE_SPECS: list[tuple[str, tuple[str, ...], str]] = [
     ("/api/devices/{name}/sync", ("POST",), "sync"),
     ("/api/favorites/{id}", ("POST", "DELETE"), "favorite"),
     ("/api/games/{id}/art", ("PUT", "DELETE"), "cover"),
+    ("/api/ribbon", ("PUT", "DELETE"), "ribbon"),
 ]
 LAN_WRITE_ROUTES: list[tuple[str, str]] = [(m, path) for path, methods, _ in WRITE_SPECS for m in methods]
 
@@ -176,11 +178,11 @@ def _bad(message: str) -> ApiError:
     return ApiError(400, "bad_request", message)
 
 
-async def _read_body(request: Request) -> bytes:
+async def _read_body(request: Request, limit: int = MAX_BODY) -> bytes:
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
-        if len(body) > MAX_BODY:
+        if len(body) > limit:
             raise _bad("That request body is too large.")
     return bytes(body)
 
@@ -239,6 +241,50 @@ async def _read_image(request: Request) -> bytes:
         if len(body) > MAX_BYTES:
             raise _too_large()
     return bytes(body)
+
+
+# -- settings chosen in the browser (spec 9.6, 10) --------------------------------------------------
+
+
+def take_settings_write(core: Core) -> None:
+    """Take a token from the one bucket every settings write shares; 429 ``rate_limited`` when it is empty.
+
+    Call it first in a route that stores a setting, before the body is read.
+    """
+    wait = core.settings_writes.take()
+    if wait > 0:
+        seconds = max(1, math.ceil(wait))
+        raise ApiError(
+            429,
+            "rate_limited",
+            f"Too many settings were saved just now; wait {seconds} s and try again.",
+            retry_after=seconds,
+        )
+
+
+def _ribbon_systems(known: dict[str, str], data: dict[str, Any]) -> list[str]:
+    """The ids of a ``PUT /api/ribbon`` body as the catalog spells them, or the first refusal (spec 9.5)."""
+    if set(data) != {"systems"}:
+        raise _bad('A ribbon is sent as exactly {"systems": [...]}.')
+    systems = data["systems"]
+    if not isinstance(systems, list) or not all(isinstance(s, str) for s in systems):
+        raise _bad("systems must be a list of system ids, each one text.")
+    if len(systems) > RIBBON_MAX:
+        raise ApiError(400, "too_many_systems", f"A ribbon can name at most {RIBBON_MAX} systems.")
+    out: list[str] = []
+    for given in systems:
+        found = known.get(given.lower())
+        if found is None:
+            shown = given if len(given) <= 40 and given.isprintable() else "one of them"
+            raise ApiError(
+                400,
+                "unknown_system",
+                f"{shown!r} isn't a system Cartridge has games for; choose systems from the list in the editor.",
+            )
+        if found in out:
+            raise ApiError(400, "duplicate_system", f"{found} is listed more than once; list each system once.")
+        out.append(found)
+    return out
 
 
 def write_routes(core: Core) -> list[BaseRoute]:
@@ -330,7 +376,29 @@ def write_routes(core: Core) -> list[BaseRoute]:
             ) from None
         return updated(game_id)
 
-    handlers = {"launch": launch, "menu": menu, "sync": sync, "favorite": favorite, "cover": cover}
+    async def ribbon(request: Request) -> Response:
+        """PUT stores the ribbon (the systems on it, in order; none means every system); DELETE goes back to the
+        one in RIBBON_SYSTEMS. Either takes effect at once and tells every open browser to reload its ribbon."""
+        take_settings_write(core)  # 429, before the body is read
+        if request.method == "DELETE":
+            await _no_body(request)
+            if not core.catalog.reset_ribbon():
+                raise ApiError(404, "no_ribbon", "No ribbon of your own is saved, so the default is already in use.")
+            core.catalog.announce_ribbon()
+            return JSONResponse({"stored": False})
+        systems = _ribbon_systems(core.catalog.system_ids(), _parse_object(await _read_body(request, RIBBON_BODY)))
+        core.catalog.set_ribbon(systems)
+        core.catalog.announce_ribbon()
+        return JSONResponse({"systems": systems, "stored": True})
+
+    handlers = {
+        "launch": launch,
+        "menu": menu,
+        "sync": sync,
+        "favorite": favorite,
+        "cover": cover,
+        "ribbon": ribbon,
+    }
     return [Route(path, handlers[name], methods=list(methods)) for path, methods, name in WRITE_SPECS]
 
 

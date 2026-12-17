@@ -71,6 +71,21 @@ def test_migrates_to_the_latest_version(tmp_path: Path) -> None:
     again.close()
 
 
+def test_a_database_from_before_settings_gains_the_table(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path, isolation_level=None)
+    for n, script in enumerate(_MIGRATIONS[:5], start=1):
+        old.executescript(f"BEGIN;\n{script}\nPRAGMA user_version = {n};\nCOMMIT;")
+    old.close()
+    assert len(_MIGRATIONS) >= 6
+    d = Database.open(path)
+    assert d.get_setting("ribbon") is None
+    d.set_setting("ribbon", ["SNES"], T0)
+    columns = [r[1] for r in d._conn.execute("PRAGMA table_info(settings)")]
+    assert columns == ["key", "value", "changed_at"]
+    d.close()
+
+
 def test_a_database_from_before_stats_gains_the_session_end(tmp_path: Path) -> None:
     path = tmp_path / "old.db"
     old = sqlite3.connect(path, isolation_level=None)
@@ -560,3 +575,29 @@ def test_the_pick_honors_played(played_db: Database) -> None:
     assert picks(played_db, GameFilter(played=False)) == {"b", "g"}
     assert picks(played_db, GameFilter(played=False, favorites=True)) == {"b"}
     assert played_db.pick_game(GameFilter(played=False, system="genesis", favorites=True), random.Random(1)) is None
+
+
+# -- settings chosen in the browser (spec 6.3) -------------------------------------------------------------------
+
+
+def test_a_setting_is_stored_read_replaced_and_deleted(db: Database) -> None:
+    assert db.get_setting("ribbon") is None and not db.has_setting("ribbon")
+    db.set_setting("ribbon", ["SNES", "Genesis"], T0)
+    assert db.get_setting("ribbon") == ["SNES", "Genesis"] and db.has_setting("ribbon")  # order is kept
+    db.set_setting("ribbon", ["Genesis"], T1)
+    assert db.get_setting("ribbon") == ["Genesis"]
+    row = db._conn.execute("SELECT key, value, changed_at FROM settings").fetchall()
+    assert [tuple(r) for r in row] == [("ribbon", '["Genesis"]', T1)]  # replaced, not added, and the change is stamped
+    db.set_setting("ribbon", [], T2)
+    assert db.get_setting("ribbon") == [] and db.has_setting("ribbon")  # an empty list is a value, not "none stored"
+    assert db.delete_setting("ribbon") is True
+    assert db.get_setting("ribbon") is None and db.delete_setting("ribbon") is False
+
+
+def test_settings_are_independent_and_a_bad_value_reads_as_none(db: Database) -> None:
+    db.set_setting("a", {"x": 1}, T0)
+    db.set_setting("b", "text", T0)
+    assert (db.get_setting("a"), db.get_setting("b")) == ({"x": 1}, "text")
+    db._conn.execute("UPDATE settings SET value = '{not json' WHERE key = 'a'")
+    assert db.get_setting("a") is None and db.has_setting("a")
+    assert db.delete_setting("a") and db.get_setting("b") == "text"
