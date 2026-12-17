@@ -71,6 +71,21 @@ def test_migrates_to_the_latest_version(tmp_path: Path) -> None:
     again.close()
 
 
+def test_a_database_from_before_stats_gains_the_session_end(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path, isolation_level=None)
+    for n, script in enumerate(_MIGRATIONS[:2], start=1):
+        old.executescript(f"BEGIN;\n{script}\nPRAGMA user_version = {n};\nCOMMIT;")
+    old.execute(
+        "INSERT INTO history(device, started_at, system_id, media_name, play_time) VALUES ('a', ?, 's', 'N', 5)", (T0,)
+    )
+    old.close()
+    d = Database.open(path)
+    (row,) = d.recent_history(10)
+    assert (row.started_at, row.play_time, row.ended_at) == (T0, 5, None)  # kept; its end is read on the next ingest
+    d.close()
+
+
 def test_upsert_game_reports_new_once(db: Database) -> None:
     assert db.upsert_game("g1", "snes", "The Game", T0) is True
     assert db.upsert_game("g1", "snes", "Game, The Renamed", T1) is False

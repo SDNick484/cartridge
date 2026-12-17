@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Literal, TypedDict
 
 from cartridge import __version__
-from cartridge.catalog import Availability, GameItem, RecentItem, SyncState, SystemItem
+from cartridge.catalog import Availability, GameItem, PlayedItem, RecentItem, Stats, SyncState, SystemItem
 from cartridge.core import Core
 
 Mode = Literal["lan", "remote"]
@@ -108,6 +108,57 @@ class RecentDTO(TypedDict):
     as_of: str | None
 
 
+class PlayedDTO(TypedDict):
+    game: str | None  # the tile's primary member, which opens its sheet; None for a session nothing matched
+    last_game: str | None  # the version played last
+    title: str
+    system_id: str
+    system_name: str
+    seconds: int
+    sessions: int
+    last_played: str
+
+
+class SystemTimeDTO(TypedDict):
+    id: str
+    name: str
+    seconds: int
+    sessions: int
+
+
+class DeviceTimeDTO(TypedDict):
+    name: str
+    label: str
+    seconds: int
+    sessions: int
+
+
+class SessionDTO(TypedDict):
+    device: str
+    game: str | None
+    title: str
+    system_id: str
+    started_at: str
+    ended_at: str | None
+    seconds: int
+
+
+class StatsTotalsDTO(TypedDict):
+    seconds: int
+    sessions: int
+    games: int
+
+
+class StatsDTO(TypedDict):
+    period: str
+    totals: StatsTotalsDTO
+    most_time: list[PlayedDTO]
+    most_sessions: list[PlayedDTO]
+    systems: list[SystemTimeDTO]
+    devices: list[DeviceTimeDTO]
+    recent: list[SessionDTO]
+
+
 class ConfigDTO(TypedDict):
     mode: Mode
     version: str
@@ -191,6 +242,42 @@ def recent_dto(r: RecentItem) -> RecentDTO:
         started_at=r.started_at,
         play_time=r.play_time,
         as_of=r.as_of,
+    )
+
+
+def played_dto(p: PlayedItem) -> PlayedDTO:
+    return PlayedDTO(
+        game=p.game_id,
+        last_game=p.last_game_id,
+        title=p.title,
+        system_id=p.system_id,
+        system_name=p.system_name,
+        seconds=p.seconds,
+        sessions=p.sessions,
+        last_played=p.last_played,
+    )
+
+
+def stats_dto(s: Stats) -> StatsDTO:
+    return StatsDTO(
+        period=s.period,
+        totals=StatsTotalsDTO(seconds=s.seconds, sessions=s.sessions, games=s.games),
+        most_time=[played_dto(p) for p in s.most_time],
+        most_sessions=[played_dto(p) for p in s.most_sessions],
+        systems=[SystemTimeDTO(id=x.id, name=x.name, seconds=x.seconds, sessions=x.sessions) for x in s.systems],
+        devices=[DeviceTimeDTO(name=x.name, label=x.label, seconds=x.seconds, sessions=x.sessions) for x in s.devices],
+        recent=[
+            SessionDTO(
+                device=r.device,
+                game=r.game_id,
+                title=r.title,
+                system_id=r.system_id,
+                started_at=r.started_at,
+                ended_at=r.ended_at,
+                seconds=r.seconds,
+            )
+            for r in s.recent
+        ],
     )
 
 

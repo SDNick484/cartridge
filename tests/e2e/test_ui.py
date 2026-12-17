@@ -473,3 +473,53 @@ def test_surprise_me_opens_a_game_of_the_chosen_system_and_never_launches(
     open_game(page, "Super Metroid")
     expect(page.locator("#surprise-again")).to_be_hidden()
     no_console_problems(page)
+
+
+def test_stats_switch_the_period_and_open_a_game(server: str, open_page: OpenPage) -> None:
+    page = open_page(server)
+    expect(tiles(page).first).to_be_visible()
+    # Continue playing: the last distinct games, newest first, above a grid that is all there still.
+    row = page.locator("#continue .card")
+    expect(row.first).to_contain_text("Contra")
+    expect(row.nth(1)).to_contain_text("Super Metroid")
+    expect(page.locator("#continue")).to_be_visible()
+
+    page.locator("#stats-open").click()
+    sheet = page.locator("#stats-sheet")
+    expect(sheet).to_be_visible()
+    # The simulated sessions are from November 2026: a week of them is none, all time is all of them.
+    page.locator('#stats-period [data-period="7d"]').click()
+    expect(page.locator('#stats-period [data-period="7d"]')).to_have_attribute("aria-pressed", "true")
+    expect(sheet).to_contain_text("Nothing has been played in this period.")
+    page.locator('#stats-period [data-period="all"]').click()
+    expect(sheet.get_by_role("heading", name="Most played by time")).to_be_visible()
+    expect(sheet.locator(".stat-row").first).to_contain_text("Super Metroid")
+    expect(sheet).to_contain_text("Time by device")
+    expect(sheet).to_contain_text("Family Room")
+
+    sheet.locator(".stat-row", has_text="Contra").first.click()
+    expect(page.locator("#game-sheet")).to_be_visible()
+    expect(page.locator("#sheet-title")).to_have_text("Contra")
+    no_console_problems(page)  # the bars are sized through the style object: no CSP violation
+
+
+def test_stats_and_continue_playing_by_keyboard_in_tv_mode(server: str, open_page: OpenPage) -> None:
+    page = open_page(f"{server}/?tv=1", width=1280, height=720)
+    expect(page.locator("#continue .card").first).to_be_visible()
+    page.locator("#stats-open").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#stats-sheet")).to_be_visible()
+    page.locator('#stats-period [data-period="all"]').focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#stats-sheet .stat-row").first).to_be_visible()
+    for _ in range(8):  # arrows walk from the period switch down to the first game
+        page.keyboard.press("ArrowDown")
+        if page.evaluate("document.activeElement.classList.contains('stat-row')"):
+            break
+    assert page.evaluate("document.activeElement.classList.contains('stat-row')")
+    page.keyboard.press("Enter")
+    expect(page.locator("#game-sheet")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator("#game-sheet")).not_to_be_visible()
+    expect(page.locator("#stats-sheet")).to_be_visible()  # back on the list, not out of it
+    no_console_problems(page)

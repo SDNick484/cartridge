@@ -2,10 +2,12 @@
 
 import { events, getJSON } from "./api.js";
 import { registerSheet, toast } from "./dom.js";
+import { initContinue, refreshContinue, showingContinue } from "./continue.js";
 import { initDevices, setDevices, updateDevice } from "./devices.js";
 import { initFocus } from "./focus.js";
 import { initGrid, loadChips, refresh, reload, setSynced, showingRecent } from "./grid.js";
 import { initSheet, openGame } from "./sheet.js";
+import { initStats, refreshStats } from "./stats.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -81,6 +83,11 @@ async function main() {
     },
     { isRemote, hasSynced: Boolean(config.synced), open: openGame },
   );
+  initContinue({ section: $("continue"), row: $("continue-row") }, { open: openGame });
+  initStats(
+    { button: $("stats-open"), dialog: $("stats-sheet"), period: $("stats-period"), body: $("stats-body") },
+    { open: openGame },
+  );
   await loadChips();
   reload();
 
@@ -95,6 +102,8 @@ async function main() {
       } else if (type === "device") {
         updateDevice(data);
         if (showingRecent()) refresh(); // history ingest announces itself as a device event
+        if (showingContinue()) refreshContinue();
+        refreshStats(); // only does anything while the Stats sheet is open
       } else {
         // sync.started / sync.finished: the device card's sync state changed.
         refreshDevices();

@@ -15,6 +15,7 @@
   <input id="search" class="search" type="search" placeholder="Search games" aria-label="Search games" autocomplete="off">
   <button id="surprise" class="btn" type="button">Surprise me</button>
   <button id="tv-toggle" class="btn tv-toggle" type="button" aria-pressed="false">TV mode</button>
+  <button id="stats-open" class="btn" type="button" aria-haspopup="dialog">Stats</button>
 </header>
 
 <main>
@@ -24,6 +25,10 @@
     <input id="only-device" type="checkbox" checked>
     <span id="only-text">Only games for this device</span>
   </label>
+  <section id="continue" class="continue" aria-labelledby="continue-heading" hidden>
+    <h2 id="continue-heading">Continue playing</h2>
+    <div id="continue-row" class="row"></div>
+  </section>
   <section id="empty" class="empty" hidden></section>
   <div id="grid" class="grid"></div>
   <div id="sentinel" class="sentinel" aria-hidden="true"></div>
@@ -59,6 +64,15 @@
     <button class="btn" type="button" data-close>Close</button>
   </div>
   <div id="device-list" class="device-list"></div>
+</dialog>
+
+<dialog id="stats-sheet" class="sheet" aria-labelledby="stats-heading">
+  <div class="sheet-bar">
+    <h2 id="stats-heading">Stats</h2>
+    <button class="btn" type="button" data-close>Close</button>
+  </div>
+  <div id="stats-period" class="chips" role="group" aria-label="Period"></div>
+  <div id="stats-body" class="stats"></div>
 </dialog>
 
 <dialog id="confirm-sheet" class="sheet small" aria-label="Please confirm">

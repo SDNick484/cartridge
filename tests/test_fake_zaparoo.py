@@ -325,3 +325,17 @@ async def test_started_notification_order(sim: Simulation, after: bool) -> None:
     reply, note = (first, second) if after else (second, first)
     assert reply["id"] == "7" and reply["result"] is None
     assert note["method"] == "media.started"
+
+
+async def test_history_pages_by_cursor(sim: Simulation) -> None:
+    fake = family(sim).fake
+    assert len(fake.history) == 4  # the fixture has repeat sessions of one game
+    async with aiohttp.ClientSession() as s, connect(family(sim), s) as ws:
+        first = (await rpc(ws, "media.history", {"limit": 3}))["result"]
+        assert len(first["entries"]) == 3
+        assert first["pagination"] == {"hasNextPage": True, "pageSize": 3, "nextCursor": "3"}
+        last = (await rpc(ws, "media.history", {"limit": 3, "cursor": "3"}))["result"]
+        assert len(last["entries"]) == 1 and last["pagination"] == {"hasNextPage": False, "pageSize": 3}
+        assert (await rpc(ws, "media.history", {"limit": 3, "cursor": "x"}))["error"]["code"] == -32602
+    assert [e["startedAt"] for e in first["entries"] + last["entries"]] == [e["startedAt"] for e in fake.history]
+    assert [e["mediaName"] for e in fake.history].count("Sonic the Hedgehog") == 3

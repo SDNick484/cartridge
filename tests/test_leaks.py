@@ -163,6 +163,9 @@ async def test_no_response_leaks_a_path_or_host(core: Core, sim: Simulation) -> 
                 if label == "remote" and path == "/healthz":
                     continue  # answered by the Access layer: {"status": ...} only, still walked below
                 record(f"{label} {path}", await client.get(path))
+            for path in ("/api/continue", "/api/stats?period=7d", "/api/stats?period=30d", "/api/stats?period=all"):
+                record(f"{label} {path}", await client.get(path))
+            record(f"{label} stats bad period", await client.get("/api/stats?period=1y"))
             record(f"{label} games", await client.get("/api/games?show_unavailable=1&limit=500"))
             record(f"{label} games office", await client.get("/api/games?device=office"))
             record(f"{label} games family", await client.get("/api/games?device=family-room&only_device=0"))
@@ -244,6 +247,9 @@ async def test_no_response_leaks_a_path_or_host(core: Core, sim: Simulation) -> 
         assert any(lbl == label for lbl, _ in bodies), label
     by_label = {lbl: body for lbl, body in bodies}
     assert by_label["lan /api/recent 200"] and by_label["remote /api/recent 200"]  # history was ingested
+    for label in ("lan", "remote"):  # the stats walk ran over real sessions
+        assert by_label[f"{label} /api/stats?period=all 200"]["totals"]["sessions"] > 4
+        assert by_label[f"{label} /api/continue 200"]
     assert any(d["now_playing"] for d in by_label["lan /api/devices 200"])  # something was running
     assert any(d["last_launched"] for d in by_label["lan /api/devices 200"])
     seen = [s for _, body in bodies for s in strings(body)]

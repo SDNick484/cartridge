@@ -16,6 +16,7 @@ from cartridge.targets.base import (
     CatalogEntry,
     DeviceBusy,
     Gone,
+    HistoryEntry,
     LaunchError,
     LaunchFailed,
     LaunchTimeout,
@@ -434,7 +435,46 @@ async def test_artwork_and_history(sim: Simulation, make: Make) -> None:
     assert hist and hist[0].media_name == fake.history[0]["mediaName"]
     assert hist[0].play_time == fake.history[0]["playTime"]
     media_history = [p for meth, p in fake.received if meth == "media.history"]
-    assert media_history == [{"limit": 10, "distinctMedia": True}]
+    assert media_history == [{"limit": 10}]  # every session, not one per game
+
+
+async def test_history_follows_the_cursor_until_caught_up(sim: Simulation, make: Make) -> None:
+    fake = family(sim).fake
+    t = await online(make(family(sim)))
+    everything = await t.history(1, pages=10)
+    assert [e.started_at for e in everything] == [e["startedAt"] for e in fake.history]
+    assert [e.ended_at for e in everything] == [e["endedAt"] for e in fake.history]
+    fake.received.clear()
+    seen: list[list[str]] = []
+
+    def caught_up(page: list[HistoryEntry]) -> bool:
+        seen.append([e.started_at for e in page])
+        return len(seen) == 2
+
+    assert len(await t.history(1, pages=10, caught_up=caught_up)) == 2
+    assert [p for meth, p in fake.received if meth == "media.history"] == [{"limit": 1}, {"limit": 1, "cursor": "1"}]
+    assert len(await t.history(1, pages=3)) == 3  # the cap
+
+
+async def test_history_with_a_cursor_that_changes_nothing_stops(sim: Simulation, make: Make) -> None:
+    fake = family(sim).fake
+    t = await online(make(family(sim)))
+    original = fake._history
+
+    def stuck(p: dict[str, Any]) -> dict[str, Any]:
+        return original({k: v for k, v in p.items() if k != "cursor"})  # a Core that ignores `cursor`
+
+    fake._history = stuck  # type: ignore[method-assign]
+    fake.received.clear()
+    assert len(await t.history(1, pages=10)) == 2  # the same cursor twice: stop, don't read the first page forever
+    assert len([m for m in fake.methods if m == "media.history"]) == 2
+
+
+async def test_a_running_session_has_no_end(sim: Simulation, make: Make) -> None:
+    fake = family(sim).fake
+    del fake.history[0]["endedAt"]
+    t = await online(make(family(sim)))
+    assert [e.ended_at for e in await t.history(10)][:2] == [None, "2026-11-04T20:10:00+00:00"]
 
 
 async def test_offline_target_errors_are_sentences(sim: Simulation, make: Make) -> None:

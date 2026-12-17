@@ -326,19 +326,39 @@ class ZaparooTarget:
             return None
         return Image(raw, str(result.get("contentType") or "image/webp")) if raw else None
 
-    async def history(self, limit: int) -> list[HistoryEntry]:
-        result = await self._read("media.history", {"limit": limit, "distinctMedia": True})
-        return [
-            HistoryEntry(
-                system_id=str(e.get("systemId") or ""),
-                media_name=str(e.get("mediaName") or ""),
-                abs_path=e.get("mediaPath") or None,
-                started_at=str(e["startedAt"]),
-                play_time=int(e.get("playTime") or 0),
-            )
-            for e in result.get("entries") or []
-            if isinstance(e, dict) and e.get("startedAt")
-        ]
+    async def history(
+        self, limit: int, *, pages: int = 1, caught_up: Callable[[list[HistoryEntry]], bool] | None = None
+    ) -> list[HistoryEntry]:
+        out: list[HistoryEntry] = []
+        cursor: str | None = None
+        for _ in range(max(1, pages)):
+            # ASSUMPTION Z-HISTORY-PAGES: without distinctMedia every session comes back, in pages by cursor
+            params: dict[str, Any] = {"limit": limit}
+            if cursor is not None:
+                params["cursor"] = cursor
+            result = await self._read("media.history", params)
+            page = [
+                HistoryEntry(
+                    system_id=str(e.get("systemId") or ""),
+                    media_name=str(e.get("mediaName") or ""),
+                    abs_path=e.get("mediaPath") or None,
+                    started_at=str(e["startedAt"]),
+                    play_time=int(e.get("playTime") or 0),
+                    # ASSUMPTION Z-HISTORY-RUNNING: a session still running has no endedAt
+                    ended_at=str(e["endedAt"]) if e.get("endedAt") else None,
+                )
+                for e in result.get("entries") or []
+                if isinstance(e, dict) and e.get("startedAt")
+            ]
+            out.extend(page)
+            pagination = result.get("pagination") or {}
+            following = pagination.get("nextCursor")
+            if not page or not pagination.get("hasNextPage") or not isinstance(following, str) or following == cursor:
+                break
+            if caught_up is not None and caught_up(page):
+                break
+            cursor = following
+        return out
 
     # --- launching -------------------------------------------------------------------------------
     async def launch(self, ref: TargetRef, *, replace: bool = False) -> None:

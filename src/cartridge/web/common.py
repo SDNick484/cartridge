@@ -17,6 +17,7 @@ from starlette.routing import BaseRoute, Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, ExceptionHandler, Message, Receive, Scope, Send
 
+from cartridge.catalog import PERIOD_DAYS
 from cartridge.core import Core
 from cartridge.db import GameFilter
 from cartridge.errors import ApiError
@@ -30,7 +31,9 @@ from cartridge.web.dto import (
     device_dto,
     devices_dto,
     game_dto,
+    played_dto,
     recent_dto,
+    stats_dto,
     sync_event_dto,
     system_dto,
 )
@@ -226,6 +229,15 @@ def read_routes(core: Core, mode: Mode, *, ping_seconds: float = PING_SECONDS) -
     async def recent(request: Request) -> Response:
         return JSONResponse([recent_dto(r) for r in core.catalog.recent(RECENT_LIMIT)])
 
+    async def stats(request: Request) -> Response:
+        period = request.query_params.get("period", "30d")
+        if period not in PERIOD_DAYS:
+            raise _bad(f"period must be one of {', '.join(PERIOD_DAYS)}.")
+        return JSONResponse(stats_dto(core.catalog.stats(period)))
+
+    async def continue_playing(request: Request) -> Response:
+        return JSONResponse([played_dto(p) for p in core.catalog.continue_playing()])
+
     async def art(request: Request) -> Response:
         game_id = request.path_params["id"]
         result = await core.art.get(game_id) if is_game_id(game_id) else None
@@ -295,6 +307,8 @@ def read_routes(core: Core, mode: Mode, *, ping_seconds: float = PING_SECONDS) -
         Route("/api/games/random", random_game),
         Route("/api/games/{id}", game),
         Route("/api/recent", recent),
+        Route("/api/stats", stats),
+        Route("/api/continue", continue_playing),
         Route("/api/events", events),
         Route("/art/{id}", art),
     ]

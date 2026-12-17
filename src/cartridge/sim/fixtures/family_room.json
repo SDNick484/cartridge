@@ -203,6 +203,34 @@
       "hasCover": false,
       "sessionSource": "active_media",
       "sessionConfidence": "exact"
+    },
+    {
+      "systemId": "Genesis",
+      "systemName": "Genesis",
+      "mediaName": "Sonic the Hedgehog",
+      "mediaPath": "/media/fat/games/Genesis/Sonic the Hedgehog (USA, Europe).md",
+      "startedAt": "2026-11-02T21:00:00+00:00",
+      "endedAt": "2026-11-02T21:25:00+00:00",
+      "playTime": 1500,
+      "launcherId": "Genesis",
+      "zapScript": "Genesis/Sonic the Hedgehog (USA, Europe).md",
+      "hasCover": false,
+      "sessionSource": "active_media",
+      "sessionConfidence": "exact"
+    },
+    {
+      "systemId": "Genesis",
+      "systemName": "Genesis",
+      "mediaName": "Sonic the Hedgehog",
+      "mediaPath": "/media/fat/games/Genesis/Sonic the Hedgehog (USA, Europe).md",
+      "startedAt": "2026-10-30T20:00:00+00:00",
+      "endedAt": "2026-10-30T20:05:00+00:00",
+      "playTime": 300,
+      "launcherId": "Genesis",
+      "zapScript": "Genesis/Sonic the Hedgehog (USA, Europe).md",
+      "hasCover": false,
+      "sessionSource": "active_media",
+      "sessionConfidence": "exact"
     }
   ]
 }

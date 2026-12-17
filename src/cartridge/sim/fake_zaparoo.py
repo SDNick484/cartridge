@@ -327,7 +327,7 @@ class FakeZaparoo:
         if method == "media.image":
             return self._image(p)
         if method == "media.history":
-            return {"entries": self._history(p)}
+            return self._history(p)
         if method == "systems":
             return {"systems": self._systems(bool(p.get("all")))}
         if method == "launchers":
@@ -411,7 +411,8 @@ class FakeZaparoo:
             raise RpcError("no image found")
         return {"data": base64.b64encode(tiny_png()).decode(), "contentType": "image/png"}
 
-    def _history(self, p: dict[str, Any]) -> list[dict[str, Any]]:
+    def _history(self, p: dict[str, Any]) -> dict[str, Any]:
+        """Entries newest first, paged by an opaque ``cursor`` plus a ``pagination`` object (Z-HISTORY-PAGES)."""
         limit = max(1, min(_int(p, "limit", 25), MAX_HISTORY))
         entries = self.history
         if p.get("distinctMedia"):
@@ -421,7 +422,16 @@ class FakeZaparoo:
                 if e["mediaPath"] not in seen:
                     seen.add(e["mediaPath"])
                     entries.append(e)
-        return entries[:limit]
+        cursor = p.get("cursor")
+        if cursor is not None and not (isinstance(cursor, str) and cursor.isdigit()):
+            raise RpcError("invalid cursor", code=-32602)
+        start = int(cursor) if cursor is not None else 0
+        page = entries[start : start + limit]
+        more = start + limit < len(entries)
+        pagination: dict[str, Any] = {"hasNextPage": more, "pageSize": limit}
+        if more:
+            pagination["nextCursor"] = str(start + limit)
+        return {"entries": page, "pagination": pagination}
 
     def _systems(self, every: bool) -> list[dict[str, Any]]:
         out = []

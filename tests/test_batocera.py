@@ -221,3 +221,14 @@ async def test_no_batocera_path_reaches_the_browser(core: Core, mixed: Simulatio
     for body in bodies:
         for needle in needles:
             assert needle not in json.dumps(json.loads(body), ensure_ascii=False) and needle not in body, needle
+
+
+async def test_a_batocera_session_is_matched_and_counted_as_one_tile(db: Database, catalog: Catalog) -> None:
+    await catalog.ingest_history("game-room")
+    await catalog.ingest_history("family-room")
+    (row,) = [r for r in db.recent_history(50) if r.device == "game-room"]
+    assert row.game_id == SONIC and row.ended_at  # the path under /userdata/roms resolved through the indexed one
+    sonic = next(t for t in db.played_tiles(None, "time", 10) if t.game_id == SONIC)
+    assert sonic.sessions == 4  # three on the MiSTer and one on Batocera: one tile
+    assert sonic.seconds == 1800 + 600 + 1500 + 300
+    assert {d.key for d in db.played_by_device(None)} == {"game-room", "family-room"}

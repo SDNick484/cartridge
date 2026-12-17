@@ -69,6 +69,7 @@ class HistoryEntry:
     abs_path: str | None
     started_at: str
     play_time: int
+    ended_at: str | None = None  # None while the session runs
 
 
 @dataclass(frozen=True)
@@ -156,7 +157,14 @@ class LaunchTarget(Protocol):
     async def systems(self) -> list[SystemAvailability]: ...
     def catalog(self) -> AsyncIterator[CatalogEntry]: ...
     async def artwork(self, ref: TargetRef, max_size: int) -> Image | None: ...
-    async def history(self, limit: int) -> list[HistoryEntry]: ...
+    async def history(
+        self, limit: int, *, pages: int = 1, caught_up: Callable[[list[HistoryEntry]], bool] | None = None
+    ) -> list[HistoryEntry]:
+        """Sessions, newest first, ``limit`` to a page and at most ``pages`` pages.
+
+        ``caught_up`` is asked after each page whether everything on it is already stored; True stops the reading.
+        """
+        ...
 
     async def launch(self, ref: TargetRef, *, replace: bool = False) -> None: ...
     async def return_to_menu(self) -> None: ...
