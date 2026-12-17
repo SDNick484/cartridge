@@ -1297,3 +1297,32 @@ async def test_upload_storage_failure_is_clean(
     assert r.status_code == 507 and r.json()["code"] == "not_stored"
     assert str(tmp_path) not in r.text and str(tmp_path) not in caplog.text
     assert core.db.art(METROID) is None or core.db.art(METROID).source != "upload"  # type: ignore[union-attr]
+
+
+async def test_games_list_and_pick_take_the_played_filter(lan: httpx.AsyncClient) -> None:
+    everything = (await lan.get("/api/games", params={"limit": 500})).json()
+    played = (await lan.get("/api/games", params={"played": "yes", "limit": 500})).json()
+    never = (await lan.get("/api/games", params={"played": "no", "limit": 500})).json()
+    assert {g["title"] for g in played["games"]} >= {"Super Metroid", "Sonic the Hedgehog"}
+    assert played["total"] + never["total"] == everything["total"] > 0
+    assert {g["id"] for g in played["games"]}.isdisjoint(g["id"] for g in never["games"])
+    assert "Super Metroid" not in {g["title"] for g in never["games"]}  # the tile counts as played for either version
+    both = (await lan.get("/api/games", params={"played": "no", "system": "SNES", "limit": 500})).json()
+    assert {g["system_id"] for g in both["games"]} == {"SNES"} and both["total"] == len(both["games"]) > 0
+    page = (await lan.get("/api/games", params={"played": "yes", "limit": 1, "offset": 1})).json()
+    assert page["total"] == played["total"] and len(page["games"]) == 1
+    for _ in range(20):
+        picked = (await lan.get("/api/games/random", params={"played": "yes"})).json()
+        assert picked["id"] in {g["id"] for g in played["games"]}
+        picked = (await lan.get("/api/games/random", params={"played": "no"})).json()
+        assert picked["id"] in {g["id"] for g in never["games"]}
+    r = await lan.get("/api/games/random", params={"played": "yes", "favorites": "1"})  # nothing is starred yet
+    assert r.status_code == 404 and r.json()["code"] == "no_match"
+
+
+@pytest.mark.parametrize("value", ["maybe", "1", "true", "YES", "", "yes,no"])
+async def test_a_bad_played_value_is_a_400(lan: httpx.AsyncClient, value: str) -> None:
+    for path in ("/api/games", "/api/games/random"):
+        r = await lan.get(path, params={"played": value})
+        assert r.status_code == 400 and r.json()["code"] == "bad_request", (path, value)
+        assert set(r.json()) == {"code", "message"}

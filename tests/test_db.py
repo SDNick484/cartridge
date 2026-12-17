@@ -482,3 +482,81 @@ def test_group_uploads_come_primary_first_then_in_the_sheets_order(db: Database)
     db.set_upload("p", "p.png", "image/png", T2)
     later = db.art("p")
     assert later is not None and later.version != first.version and len(later.version) == 8
+
+
+# -- played: a session on any device (spec 7.1, 10) --------------------------------------------------------
+
+
+def session(device: str, game: str | None, started: str = "2026-11-05T19:00:00Z", name: str = "x") -> HistoryRow:
+    return HistoryRow(device, started, game, "snes", name, 600, None, started)
+
+
+@pytest.fixture
+def played_db(db: Database) -> Database:
+    """snes: Alpha (played), Beta, Omega (office only, starred); Zeta has two versions, only the second was played."""
+    add(db, "a", "Alpha")
+    add(db, "b", "Beta")
+    add(db, "o", "Omega", device="office")
+    add(db, "g", "Gamma", "genesis")
+    add(db, "z1", "Zeta")
+    add(db, "z2", "Zeta")
+    db.set_grouping([("z", "USA", 0, "z1"), ("z", "Europe", 1, "z2")])
+    db.set_favorite("b", True, T0)
+    db.set_favorite("z1", True, T0)
+    db.upsert_history(
+        "family-room", [session("family-room", "a"), session("family-room", "z2", "2026-11-06T19:00:00Z")], T1
+    )
+    db.upsert_history("office", [session("office", "o")], T1)
+    db.upsert_history("office", [session("office", None, "2026-11-07T01:00:00Z", "Homebrew")], T1)  # matches no game
+    return db
+
+
+def test_played_yes_and_no_partition_the_tiles_of_a_system(played_db: Database) -> None:
+    everything = titles(played_db, system="snes")
+    played = titles(played_db, system="snes", played=True)
+    never = titles(played_db, system="snes", played=False)
+    assert played == ["Alpha", "Omega", "Zeta"] and never == ["Beta"]
+    assert sorted(played + never) == everything == ["Alpha", "Beta", "Omega", "Zeta"]
+    assert titles(played_db, played=False) == ["Beta", "Gamma"]  # the whole library, a session on any device counts
+    assert titles(played_db) == sorted([*everything, "Gamma"])  # left out: no filter
+
+
+def test_played_counts_a_tile_played_when_any_version_was(played_db: Database) -> None:
+    rows, total = played_db.query_games(GameFilter(played=True), offset=0, limit=100)
+    zeta = next(r for r in rows if r.title == "Zeta")
+    assert zeta.id == "z1" and total == 3  # the tile is the primary, which was never played itself
+    assert "Zeta" not in titles(played_db, played=False)
+    assert "Homebrew" not in titles(played_db, played=True)  # a session that matches no game counts for nothing
+
+
+def test_played_combines_with_the_other_filters(played_db: Database) -> None:
+    assert titles(played_db, played=True, favorites=True) == [
+        "Zeta"
+    ]  # starred through one version, played through another
+    assert titles(played_db, played=False, favorites=True) == ["Beta"]
+    assert titles(played_db, played=True, q="alp") == ["Alpha"]
+    assert titles(played_db, played=False, q="alp") == []
+    assert titles(played_db, played=True, present_on="office") == ["Omega"]
+    assert titles(played_db, played=False, present_on="office") == []
+    assert titles(played_db, played=False, present_on="family-room", system="snes") == ["Beta"]
+    played_db.upsert_game("m", "snes", "Missing", T0)  # on no device
+    assert titles(played_db, played=False) == ["Beta", "Gamma"]
+    assert titles(played_db, played=False, include_unavailable=True) == ["Beta", "Gamma", "Missing"]
+    assert titles(played_db, played=False, pinned=True, ribbon=("genesis",)) == ["Gamma"]
+
+
+def test_played_totals_and_paging_count_tiles(played_db: Database) -> None:
+    f = GameFilter(system="snes", played=True)
+    rows, total = played_db.query_games(f, offset=0, limit=2)
+    assert [r.title for r in rows] == ["Alpha", "Omega"] and total == 3
+    rows, total = played_db.query_games(f, offset=2, limit=2)
+    assert [r.title for r in rows] == ["Zeta"] and total == 3
+    rows, total = played_db.query_games(GameFilter(system="snes", played=False), offset=1, limit=2)
+    assert rows == [] and total == 1
+
+
+def test_the_pick_honors_played(played_db: Database) -> None:
+    assert picks(played_db, GameFilter(played=True)) == {"a", "o", "z1"}
+    assert picks(played_db, GameFilter(played=False)) == {"b", "g"}
+    assert picks(played_db, GameFilter(played=False, favorites=True)) == {"b"}
+    assert played_db.pick_game(GameFilter(played=False, system="genesis", favorites=True), random.Random(1)) is None

@@ -229,3 +229,22 @@ async def test_remote_shows_uploaded_covers_but_cannot_change_them(remote: httpx
     row = core.db.art(SONIC)
     assert row is not None and row.source == "upload"
     assert (core.art.uploads_dir / f"{SONIC[:2]}/{SONIC}.png").read_bytes() == tiny_png() + b"mine"
+
+
+async def test_remote_takes_the_played_filter_like_the_lan_app(
+    lan: httpx.AsyncClient, remote: httpx.AsyncClient
+) -> None:
+    for value in ("yes", "no"):
+        params = {"played": value, "limit": 500}
+        got = (await remote.get("/api/games", params=params, headers=jwt_header())).json()
+        assert got == (await lan.get("/api/games", params=params)).json() and got["total"] > 0
+        random = await remote.get("/api/games/random", params={"played": value}, headers=jwt_header())
+        assert random.status_code == 200 and random.json() in got["games"]
+    played = {
+        g["title"]
+        for g in (await remote.get("/api/games", params={"played": "yes"}, headers=jwt_header())).json()["games"]
+    }
+    assert "Super Metroid" in played
+    bad = await remote.get("/api/games", params={"played": "maybe"}, headers=jwt_header())
+    assert bad.status_code == 400 and bad.json()["code"] == "bad_request"
+    assert (await remote.get("/api/games", params={"played": "yes"})).status_code == 403  # behind Access as ever

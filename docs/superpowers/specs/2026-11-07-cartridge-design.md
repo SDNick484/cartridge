@@ -526,7 +526,7 @@ calls `stop`. The UI always confirms first.
 
 `GET /api/games/random` picks one game for the person to look at; it never launches.
 
-- It takes the list's parameters (`system`, `q`, `favorites`, `device`, `only_device`,
+- It takes the list's parameters (`system`, `q`, `favorites`, `played`, `device`, `only_device`,
   `show_unavailable`, `pinned`), parsed by the code `GET /api/games` uses, so a filter added to the
   list narrows the pick too. It returns one game in the list's shape (§10, with `variants`),
   or 404 `no_match` ("Nothing matches to pick from. Try another search or filter.") when
@@ -832,6 +832,21 @@ sync, at concurrency 2.
   - Filter chips: A–Z, Favorites, Recently played, then the ribbon's systems (only those with
     present games), then **Others** when a system is not on the ribbon (the ribbon, below).
     Pressing the active chip again releases it and returns to the all-games view.
+  - **Narrowing controls** (one container, `#filters`, beside the device toggle below): a
+    **Favorites only** checkbox and an **All / Played / Not played** control. They show on the home
+    grid, a system view and a system opened from Others; the checkbox is hidden on Favorites (all of it
+    is starred) and both are hidden on Recently played and on the Others page, where they would say
+    nothing. Their state is kept in the page while the view changes, like the device toggle (not
+    across a reload), and every grid load and every Surprise me sends it. The home view's Continue
+    playing row hides while either is set. They combine with every other filter. An empty result says
+    which filter emptied it and what to do ("No favorites on this system yet. Star a game from its
+    sheet.", "Nothing played here yet."). Buttons and a checkbox only: no new route, no stored state, and
+    the TV navigation reaches them.
+  - `GET /api/games` and `GET /api/games/random` take `played=yes|no`. `yes` keeps the tiles with at
+    least one stored session on any device, `no` the tiles with none, and leaving it out means no
+    filter; anything else is a 400 `bad_request`. A tile is played when any of its versions has a
+    session, a session that matched no game counts for nothing, and the total and paging count
+    tiles under it. It combines with every other filter (`played_group` in `db.py`).
   - "Only games for {device}" is on by default. Unavailable games are dimmed with a reason
     ("not on this device", "core not installed").
 - **Ribbon and Others.**
@@ -1048,6 +1063,11 @@ Errors reach the UI as `{code, message}`. `message` is a sentence a person can a
     log line that names the system and not the path; ids that could name another file are refused.
     A browser test checks each ribbon chip's image loaded, the name is still text, and the pressed
     state.
+  - **Played filter (§10):** `played=yes` and `played=no` partition a system's tiles, each combines with
+    `favorites`, `q`, a device, `show_unavailable` and `pinned`, a two-version tile with one played
+    version is played, totals and paging count tiles, the pick honors it, a bad value is a 400 on
+    both apps, and the route is walked by the leak test. A browser test stars two games, narrows a
+    system, switches systems and walks the empty messages and the hidden controls.
   - **Leak test (§9.1):** no paths or hosts in any API response.
   - **Remote app:** every write route returns 404. No JWT → 403, bad AUD → 403, expired →
     403, valid → 200. Startup refusal without settings.
