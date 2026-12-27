@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -18,16 +18,16 @@ classifiers = [
     "Topic :: Games/Entertainment",
 ]
 dependencies = [
-    "starlette>=0.40",
-    "uvicorn>=0.31",
-    "aiohttp>=3.9",
-    "httpx>=0.27",
-    "pyjwt[crypto]>=2.10",
-    "pyyaml>=6",
+    "starlette>=1.11.2",
+    "uvicorn>=0.58.0",
+    "aiohttp>=3.14.5",
+    "httpx>=0.29.0",
+    "pyjwt[crypto]>=2.15.1",
+    "pyyaml>=6.0.5",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "anyio>=4", "ruff>=0.6", "mypy>=1.11", "playwright>=1.45", "types-PyYAML"]
+dev = ["pytest>=9.2.0", "anyio>=4.16.0", "ruff>=0.17.8", "mypy>=2.5.0", "playwright>=1.66.1", "types-PyYAML"]
 
 [project.scripts]
 cartridge = "cartridge.cli:main"
