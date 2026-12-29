@@ -292,6 +292,31 @@ main {
   gap: 4px 20px;
 }
 
+/* On a phone the device filter has a line to itself: sharing one only until the wider web font arrives, Favorites
+   only would then wrap and move everything under it down. An empty item ends the line, because widening the filter's
+   own label would make the whole line toggle it. */
+.line-break {
+  flex-basis: 100%;
+}
+
+#only-wrap:not([hidden]) + .line-break + .only {
+  margin-top: 0; /* the empty line adds a row gap of its own */
+}
+
+#only-wrap[hidden] + .line-break {
+  display: none;
+}
+
+@media (min-width: 700px) {
+  .line-break {
+    display: none;
+  }
+
+  #only-wrap:not([hidden]) + .line-break + .only {
+    margin-top: 4px;
+  }
+}
+
 .seg {
   display: inline-flex;
   margin-top: 4px;

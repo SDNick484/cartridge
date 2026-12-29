@@ -1591,3 +1591,51 @@ def test_the_home_page_does_not_jump_when_the_row_is_slow(server: str, open_page
     painted(page)
     assert page.evaluate("window.shifted") < 0.1
     no_console_problems(page)
+
+
+# -- the device filter has its own line on a phone --------------------------------------------
+
+FONT = "**/InterVariable.woff2"
+SAVED_DEVICE = 'window.localStorage.setItem("cartridge.device", "family-room");'
+
+
+def relabel_device(page: Page, url: str, label: str) -> None:
+    """family-room goes by `label`, in the device list and in the event stream's hello that replaces it."""
+    with urllib.request.urlopen(f"{url}/api/devices", timeout=5) as r:
+        devices = [{**d, "label": label} if d["name"] == "family-room" else d for d in json.load(r)]
+    page.route("**/api/devices", lambda route: route.fulfill(json=devices))
+    hello = f"event: hello\ndata: {json.dumps(devices)}\n\n"
+    page.route("**/api/events", lambda route: route.fulfill(body=hello, content_type="text/event-stream"))
+
+
+@pytest.mark.parametrize("web_font", [True, False], ids=["web-font", "fallback-font"])
+@pytest.mark.parametrize("label", ["TV", "Downstairs Living Room Cabinet"], ids=["short", "long"])
+def test_the_device_filter_has_its_own_line_on_a_phone_only(
+    server: str, open_page: OpenPage, label: str, web_font: bool
+) -> None:
+    """Sharing a line only until the wider web font arrives would move everything under it down."""
+    page = open_page("about:blank", width=390, height=844, init_script=SAVED_DEVICE)
+    relabel_device(page, server, label)
+    if not web_font:
+        page.route(FONT, lambda route: route.abort())
+    page.goto(server)
+    only, favorites = page.locator("#only-wrap"), page.locator("#fav-wrap")
+    expect(only).to_contain_text(f"Only games for {label}")
+    expect(tiles(page).first).to_be_visible()
+    assert page.evaluate("document.fonts.ready.then(() => document.fonts.check('16px Inter'))") is web_font
+
+    def boxes() -> tuple[dict[str, float], dict[str, float]]:
+        first, second = only.bounding_box(), favorites.bounding_box()
+        assert first is not None and second is not None
+        return first, second  # type: ignore[return-value]
+
+    first, second = boxes()
+    assert second["y"] - (first["y"] + first["height"]) == 8  # the row gap and a filter's own margin, as a wrap has
+    # The line is the filter's own, but the empty part of it is not: a stray tap there changes nothing.
+    page.mouse.click(380, first["y"] + first["height"] / 2)
+    if label == "TV":
+        expect(page.locator("#only-device")).to_be_checked()
+
+    page.set_viewport_size({"width": 1280, "height": 900})
+    first, second = boxes()
+    assert second["y"] == first["y"]
