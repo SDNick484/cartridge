@@ -1,6 +1,7 @@
 // Filter chips, search, the box-art grid with infinite scroll, and its empty states (spec 10).
 
 import { getJSON } from "./api.js";
+import { coverFrame, dropCovers, setCover } from "./covers.js";
 import { bus, clear, el, emit, toast } from "./dom.js";
 import { deviceByName, getDevices, getSelected, syncNow, usable } from "./devices.js";
 import { ratingBadge } from "./stars.js";
@@ -75,7 +76,7 @@ export function initGrid(elements, { isRemote, hasSynced, open }) {
   observer = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && loadMore(), {
     rootMargin: "600px",
   });
-  observer.observe(ui.sentinel);
+  // Not observed yet: loadMore observes the sentinel after each page, so only reload() asks for the first one.
   bus.addEventListener("selection-changed", () => {
     renderToggle();
     reload();
@@ -352,6 +353,7 @@ export function reload() {
   count = 0;
   total = null;
   loading = false;
+  dropCovers(ui.grid);
   clear(ui.grid);
   clear(ui.empty);
   ui.empty.hidden = true;
@@ -488,7 +490,8 @@ export async function refresh() {
   const tiles = [...ui.grid.children];
   const focusId = tiles.includes(focused) ? focused.dataset.id : null;
   const focusAt = tiles.indexOf(focused);
-  ui.grid.replaceChildren(...games.map(tile));
+  const drawn = dropCovers(ui.grid);
+  ui.grid.replaceChildren(...games.map((game) => tile(game, drawn)));
   count = games.length;
   total = all;
   ui.empty.hidden = true;
@@ -524,7 +527,7 @@ async function loadMore() {
   if (mine !== generation) return; // a newer filter replaced this request
   loading = false;
   count += games.length;
-  ui.grid.append(...games.map(tile));
+  ui.grid.append(...games.map((game) => tile(game)));
   if (count === 0) showEmpty();
   if (games.length === 0) total = count; // never loop on an empty page
   observer.unobserve(ui.sentinel); // re-observing fires again if the sentinel is still in view
@@ -548,7 +551,7 @@ const tileArt = (game) => game.art_url ?? `/art/${encodeURIComponent(game.id)}`;
 function showCover(game) {
   for (const node of ui.grid.querySelectorAll(".tile")) {
     const img = node.dataset.id === game.id ? node.querySelector(".frame img") : null;
-    if (img) img.src = tileArt(game);
+    if (img) setCover(img, tileArt(game));
   }
 }
 
@@ -564,7 +567,7 @@ function showRating(game) {
 
 const versionCount = (game) => (Array.isArray(game.variants) ? game.variants.length : 1);
 
-function tile(game) {
+function tile(game, drawn) {
   const reason = unavailableReason(game);
   const node = el(
     "button",
@@ -574,7 +577,7 @@ function tile(game) {
       dataset: { id: game.id },
       on: { click: () => onOpen(game, game.recent ? game.recent.game : null) },
     },
-    el("span", { class: "frame" }, el("img", { src: tileArt(game), loading: "lazy", alt: "" })),
+    coverFrame(tileArt(game), drawn),
     el("span", { class: "tile-title", text: game.title }),
     game.rating != null ? ratingBadge(game.rating) : null,
     el("span", { class: "tile-sub", text: game.system_name }),
