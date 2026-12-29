@@ -1424,3 +1424,218 @@ def test_the_rating_control_is_a_d_pad_stop_below_play(fresh_server: str, open_p
         "aria-label", "Rated 0.5 of 5 stars"
     )  # the pending change was sent when focus left
     no_console_problems(page)
+
+
+# -- the home page's first load: nothing that has been drawn moves ----------------------------
+
+# Every layout shift, those right after input included, as the live measurement counts them.
+COUNT_SHIFTS = """
+window.shifted = 0;
+new PerformanceObserver((list) => {
+  for (const entry of list.getEntries()) window.shifted += entry.value;
+}).observe({ type: "layout-shift", buffered: true });
+"""
+# Takes away the page's time limit on the Continue playing row, so only an answer can bring the grid out.
+NO_TIME_LIMIT = """
+const realTimeout = window.setTimeout.bind(window);
+window.setTimeout = (fn, ms, ...args) => (ms === 1000 ? 0 : realTimeout(fn, ms, ...args));
+"""
+GAMES_LIST = re.compile(r"/api/games\?")
+
+
+def painted(page: Page) -> None:
+    page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+
+
+def hold(page: Page, path: str) -> list[Route]:
+    held: list[Route] = []
+    page.route(f"**{path}", lambda route: held.append(route))
+    return held
+
+
+def release(page: Page, held: list[Route], path: str) -> None:
+    """Draw what is on screen first, then let the held request through."""
+    while not held:
+        page.wait_for_timeout(20)
+    painted(page)
+    while held:
+        held.pop(0).continue_()
+
+
+@pytest.mark.parametrize(("width", "height"), [(390, 844), (1280, 900)], ids=["phone", "desktop"])
+def test_the_home_page_does_not_jump_while_it_loads(server: str, open_page: OpenPage, width: int, height: int) -> None:
+    page = open_page("about:blank", width=width, height=height, init_script=COUNT_SHIFTS)
+    paths = ("/api/devices", "/api/systems", "/api/continue")
+    held = {path: hold(page, path) for path in paths}
+
+    def load() -> None:
+        for path in paths:
+            release(page, held[path], path)
+            if path == "/api/systems":
+                expect(tiles(page).first).to_be_attached()  # the grid has its games before the row does
+        expect(page.locator("#continue .card").first).to_be_visible()
+        expect(tiles(page).first).to_be_visible()
+        painted(page)
+
+    page.goto(server)
+    load()
+    assert page.evaluate("window.shifted") < 0.1  # a first visit
+
+    pick_device(page, "Family Room")
+    page.reload()
+    load()
+    expect(page.locator("#device-pill .pill-model")).to_be_visible()
+    assert page.evaluate("window.shifted") < 0.1  # a repeat visit: the pill has its second line
+    no_console_problems(page)
+
+
+def test_the_grid_waits_out_of_the_layout_and_loads_nothing_more(server: str, open_page: OpenPage) -> None:
+    page = open_page("about:blank", init_script=NO_TIME_LIMIT)
+    held = hold(page, "/api/continue")
+    lists: list[str] = []
+    art: list[str] = []
+    page.on("request", lambda r: art.append(r.url) if "/art/" in r.url else None)
+
+    def more_to_come(route: Route) -> None:
+        lists.append(route.request.url)
+        response = route.fetch()
+        route.fulfill(response=response, json={**response.json(), "total": 500})
+
+    page.route(GAMES_LIST, more_to_come)
+    page.goto(server)
+    expect(tiles(page).first).to_be_attached()
+    painted(page)
+    page.wait_for_timeout(300)  # long enough for the sentinel to ask for more, if it could be seen
+    expect(page.locator("#grid")).to_be_hidden()
+    assert len(lists) == 1
+    assert art == []
+    page.unroute(GAMES_LIST)
+
+    # Back in the layout, the sentinel is seen again and the next page is asked for.
+    with page.expect_request(lambda r: "offset=0" not in r.url and GAMES_LIST.search(r.url) is not None):
+        release(page, held, "/api/continue")
+    expect(tiles(page).first).to_be_visible()
+
+    # A later reload of the home grid keeps it on screen while the row is asked for again.
+    page.locator("#fav-only").check()
+    page.locator("#fav-only").uncheck()
+    expect(tiles(page).first).to_be_visible()
+    no_console_problems(page)
+
+
+def test_an_empty_grid_waits_for_the_continue_row_too(server: str, open_page: OpenPage) -> None:
+    page = open_page("about:blank", init_script=NO_TIME_LIMIT)
+    held = hold(page, "/api/continue")
+    page.route(GAMES_LIST, lambda r: r.fulfill(json={"games": [], "total": 0}))
+    page.goto(server)
+    expect(page.locator("#empty h2")).to_be_attached()
+    expect(page.locator("#empty")).to_be_hidden()
+    release(page, held, "/api/continue")
+    expect(page.locator("#empty")).to_be_visible()
+    no_console_problems(page)
+
+
+def test_the_grid_appears_when_the_continue_row_fails(server: str, open_page: OpenPage) -> None:
+    page = open_page("about:blank", init_script=NO_TIME_LIMIT)
+    page.route("**/api/continue", lambda r: r.fulfill(status=500, json={"code": "x", "message": "no"}))
+    page.goto(server)
+    expect(tiles(page).first).to_be_visible()
+    expect(page.locator("#continue")).to_be_hidden()
+    refused = "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+    no_console_problems(page, (refused,))
+
+
+def test_the_grid_appears_when_the_continue_row_never_answers(server: str, open_page: OpenPage) -> None:
+    page = open_page("about:blank")
+    held = hold(page, "/api/continue")
+    page.goto(server)
+    expect(tiles(page).first).to_be_visible()
+    assert len(held) == 1  # still unanswered
+    no_console_problems(page)
+
+
+def test_the_row_is_asked_for_first_and_only_once(server: str, open_page: OpenPage) -> None:
+    page = open_page("about:blank")
+    asked: list[str] = []
+    page.on("request", lambda r: asked.append(r.url.removeprefix(server)) if "/api/" in r.url else None)
+    held = hold(page, "/api/config")
+    # The row's games are looked up while the config is still on its way.
+    with page.expect_request(re.compile(r"/api/games/[a-z2-7]{16}$")):
+        page.goto(server)
+    assert len(held) == 1
+    held.pop().continue_()
+    expect(page.locator("#continue .card").first).to_be_visible()
+    expect(tiles(page).first).to_be_visible()
+    first_list = next(i for i, path in enumerate(asked) if GAMES_LIST.match(path))
+    assert asked.index("/api/continue") < first_list
+    assert asked.count("/api/continue") == 1
+    no_console_problems(page)
+
+
+# A slow phone: every answer takes a while, and the row's game lookups longest, so that asked for only when the grid
+# is, the row would miss the time limit.
+SLOW_ROW = """
+const realFetch = window.fetch.bind(window);
+window.fetch = async (path, init) => {
+  const ms = /^\\/api\\/games\\/[^?/]+$/.test(path) ? 900 : path === "/api/continue" ? 300 : 200;
+  await new Promise((done) => setTimeout(done, ms));
+  return realFetch(path, init);
+};
+"""
+
+
+def test_the_home_page_does_not_jump_when_the_row_is_slow(server: str, open_page: OpenPage) -> None:
+    page = open_page(server, width=390, height=844, init_script=COUNT_SHIFTS + SLOW_ROW)
+    expect(page.locator("#continue .card").first).to_be_visible()
+    expect(tiles(page).first).to_be_visible()
+    painted(page)
+    assert page.evaluate("window.shifted") < 0.1
+    no_console_problems(page)
+
+
+# -- the device filter has its own line on a phone --------------------------------------------
+
+FONT = "**/InterVariable.woff2"
+SAVED_DEVICE = 'window.localStorage.setItem("cartridge.device", "family-room");'
+
+
+def relabel_device(page: Page, url: str, label: str) -> None:
+    """family-room goes by `label`, in the device list and in the event stream's hello that replaces it."""
+    with urllib.request.urlopen(f"{url}/api/devices", timeout=5) as r:
+        devices = [{**d, "label": label} if d["name"] == "family-room" else d for d in json.load(r)]
+    page.route("**/api/devices", lambda route: route.fulfill(json=devices))
+    hello = f"event: hello\ndata: {json.dumps(devices)}\n\n"
+    page.route("**/api/events", lambda route: route.fulfill(body=hello, content_type="text/event-stream"))
+
+
+@pytest.mark.parametrize("web_font", [True, False], ids=["web-font", "fallback-font"])
+@pytest.mark.parametrize("label", ["TV", "Downstairs Living Room Cabinet"], ids=["short", "long"])
+def test_the_device_filter_has_its_own_line_on_a_phone_only(
+    server: str, open_page: OpenPage, label: str, web_font: bool
+) -> None:
+    """Sharing a line only until the wider web font arrives would move everything under it down."""
+    page = open_page("about:blank", width=390, height=844, init_script=SAVED_DEVICE)
+    relabel_device(page, server, label)
+    if not web_font:
+        page.route(FONT, lambda route: route.abort())
+    page.goto(server)
+    only, favorites = page.locator("#only-wrap"), page.locator("#fav-wrap")
+    expect(only).to_contain_text(f"Only games for {label}")
+    expect(tiles(page).first).to_be_visible()
+    assert page.evaluate("document.fonts.ready.then(() => document.fonts.check('16px Inter'))") is web_font
+
+    def boxes() -> tuple[dict[str, float], dict[str, float]]:
+        first, second = only.bounding_box(), favorites.bounding_box()
+        assert first is not None and second is not None
+        return first, second  # type: ignore[return-value]
+
+    first, second = boxes()
+    assert second["y"] - (first["y"] + first["height"]) == 8  # the row gap and a filter's own margin, as a wrap has
+    # The line is the filter's own, but the empty part of it is not: a stray tap there changes nothing.
+    page.mouse.click(360, first["y"] + first["height"] / 2)  # inside the filters' right edge
+    if label == "TV":
+        expect(page.locator("#only-device")).to_be_checked()
+
+    page.set_viewport_size({"width": 1280, "height": 900})
+    first, second = boxes()
+    assert second["y"] == first["y"]

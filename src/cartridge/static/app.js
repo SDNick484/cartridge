@@ -2,7 +2,7 @@
 
 import { events, getJSON } from "./api.js";
 import { registerSheet, toast } from "./dom.js";
-import { initContinue, refreshContinue, showingContinue } from "./continue.js";
+import { initContinue, prefetchContinue, refreshContinue, showingContinue } from "./continue.js";
 import { initDevices, setDevices, updateDevice } from "./devices.js";
 import { initFocus } from "./focus.js";
 import { initGrid, loadChips, refresh, reload, reloadRibbon, setSynced, showingRecent } from "./grid.js";
@@ -40,6 +40,7 @@ async function syncedFlipped() {
 }
 
 async function main() {
+  prefetchContinue(); // needs nothing from the config, so it doesn't wait for it
   const config = await loadConfig();
   const isRemote = config.mode === "remote";
 

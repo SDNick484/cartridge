@@ -136,7 +136,8 @@ h1, h2, h3, p, ul {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  min-height: 44px;
+  justify-content: center;
+  min-height: 54px; /* the height with the model line, so the header doesn't grow when it arrives */
   max-width: 100%;
   padding: 6px 14px;
   border: 1px solid var(--line);
@@ -233,6 +234,10 @@ main {
   font-weight: 600;
 }
 
+#chips {
+  min-height: 46px; /* a chip and the padding, held while the systems load */
+}
+
 /* System icons (spec 10): a fixed box, so the ribbon doesn't shift as the pictures load. A bundled icon is a
    white outline; on the pressed chip (a light fill) it is turned dark, so it reads in both states. */
 #chips .chip {
@@ -285,6 +290,31 @@ main {
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 20px;
+}
+
+/* On a phone the device filter has a line to itself: sharing one only until the wider web font arrives, Favorites
+   only would then wrap and move everything under it down. An empty item ends the line, because widening the filter's
+   own label would make the whole line toggle it. */
+.line-break {
+  flex-basis: 100%;
+}
+
+#only-wrap:not([hidden]) + .line-break + .only {
+  margin-top: 0; /* the empty line adds a row gap of its own */
+}
+
+#only-wrap[hidden] + .line-break {
+  display: none;
+}
+
+@media (min-width: 700px) {
+  .line-break {
+    display: none;
+  }
+
+  #only-wrap:not([hidden]) + .line-break + .only {
+    margin-top: 4px;
+  }
 }
 
 .seg {
@@ -474,6 +504,12 @@ main {
 
 .sentinel {
   height: 1px;
+}
+
+/* The first load: the grid stays out of the layout until the Continue playing row above it is settled, so the row
+   never pushes it down. The sentinel goes with it, or it would sit in view and ask for every page. */
+#continue:not([data-ready]) ~ :is(.grid, .empty, .sentinel) {
+  display: none;
 }
 
 .empty {
@@ -943,6 +979,14 @@ body.tv {
 
 body.tv .grid {
   gap: 32px 24px;
+}
+
+body.tv .pill {
+  min-height: 63px; /* the larger type's two lines */
+}
+
+body.tv #chips {
+  min-height: 52px;
 }
 
 body.tv .system-cards {
