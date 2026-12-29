@@ -11,6 +11,9 @@ let onOpen = () => {};
 let plain = true; // the grid shows the home view: no chip, no search
 let generation = 0;
 let cards = []; // [{ game, prefer }]
+let limit = null;
+
+const FIRST_WAIT_MS = 1000; // the longest the first load keeps the grid back for this row
 
 export function initContinue(elements, { open }) {
   Object.assign(ui, elements);
@@ -18,6 +21,7 @@ export function initContinue(elements, { open }) {
   // The grid reloads on every filter, search and device change, so one listener keeps the row current.
   bus.addEventListener("grid-reloaded", (event) => {
     plain = event.detail.plain;
+    limit ??= setTimeout(settle, FIRST_WAIT_MS);
     refreshContinue();
   });
 }
@@ -33,6 +37,7 @@ export async function refreshContinue() {
   try {
     rows = await getJSON("/api/continue");
   } catch {
+    settle();
     return; // keep what is shown; the next history ingest tries again
   }
   const found = await Promise.all(
@@ -49,6 +54,11 @@ export async function refreshContinue() {
   render();
 }
 
+/** Lets the grid into the layout (style.css keeps it out until then). Later reloads never take it out again. */
+function settle() {
+  ui.section.dataset.ready = "";
+}
+
 /** True when the home view is showing, so a live update is worth a refresh. */
 export const showingContinue = () => plain;
 
@@ -57,6 +67,7 @@ function render() {
   const focusId = ui.row.contains(focused) ? focused.dataset.id : null;
   ui.row.replaceChildren(...cards.map(card));
   ui.section.hidden = !plain || cards.length === 0;
+  settle();
   if (focusId !== null) [...ui.row.children].find((c) => c.dataset.id === focusId)?.focus();
 }
 

@@ -136,7 +136,8 @@ h1, h2, h3, p, ul {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  min-height: 44px;
+  justify-content: center;
+  min-height: 54px; /* the height with the model line, so the header doesn't grow when it arrives */
   max-width: 100%;
   padding: 6px 14px;
   border: 1px solid var(--line);
@@ -231,6 +232,10 @@ main {
   border-color: var(--accent-2);
   color: #0d0f1a;
   font-weight: 600;
+}
+
+#chips {
+  min-height: 46px; /* a chip and the padding, held while the systems load */
 }
 
 /* System icons (spec 10): a fixed box, so the ribbon doesn't shift as the pictures load. A bundled icon is a
@@ -474,6 +479,12 @@ main {
 
 .sentinel {
   height: 1px;
+}
+
+/* The first load: the grid stays out of the layout until the Continue playing row above it is settled, so the row
+   never pushes it down. The sentinel goes with it, or it would sit in view and ask for every page. */
+#continue:not([data-ready]) ~ :is(.grid, .empty, .sentinel) {
+  display: none;
 }
 
 .empty {
@@ -943,6 +954,14 @@ body.tv {
 
 body.tv .grid {
   gap: 32px 24px;
+}
+
+body.tv .pill {
+  min-height: 63px; /* the larger type's two lines */
+}
+
+body.tv #chips {
+  min-height: 52px;
 }
 
 body.tv .system-cards {
