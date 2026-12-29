@@ -3,6 +3,7 @@
 // version that was played last.
 
 import { getJSON } from "./api.js";
+import { coverFrame, dropCovers } from "./covers.js";
 import { bus, el } from "./dom.js";
 import { unavailableReason } from "./grid.js";
 
@@ -85,13 +86,14 @@ export const showingContinue = () => plain;
 function render() {
   const focused = document.activeElement;
   const focusId = ui.row.contains(focused) ? focused.dataset.id : null;
-  ui.row.replaceChildren(...cards.map(card));
+  const drawn = dropCovers(ui.row);
+  ui.row.replaceChildren(...cards.map((found) => card(found, drawn)));
   ui.section.hidden = !plain || cards.length === 0;
   settle();
   if (focusId !== null) [...ui.row.children].find((c) => c.dataset.id === focusId)?.focus();
 }
 
-function card({ game, prefer }) {
+function card({ game, prefer }, drawn) {
   const reason = unavailableReason(game);
   return el(
     "button",
@@ -101,7 +103,7 @@ function card({ game, prefer }) {
       dataset: { id: game.id },
       on: { click: () => onOpen(game, prefer) },
     },
-    el("span", { class: "frame" }, el("img", { src: `/art/${encodeURIComponent(game.id)}`, loading: "lazy", alt: "" })),
+    coverFrame(`/art/${encodeURIComponent(game.id)}`, drawn),
     el("span", { class: "tile-title", text: game.title }),
     el("span", { class: "tile-sub", text: game.system_name }),
   );

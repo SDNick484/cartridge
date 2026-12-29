@@ -1639,3 +1639,109 @@ def test_the_device_filter_has_its_own_line_on_a_phone_only(
     page.set_viewport_size({"width": 1280, "height": 900})
     first, second = boxes()
     assert second["y"] == first["y"]
+
+
+# -- a cover is asked for only when its tile is about to be seen (issue #63) ------------------
+
+# The ids of the tiles and Continue cards whose cover box is within `margin` px of the screen.
+NEAR = """margin => [...document.querySelectorAll('.tile, .card')].filter(t => {
+  const r = t.querySelector('.frame').getBoundingClientRect();
+  return r.width > 0 && r.bottom > -margin - scrollY && r.top < innerHeight + margin && r.left < innerWidth;
+}).map(t => t.dataset.id)"""
+
+
+def many_games(page: Page, count: int = 120) -> tuple[list[str], list[str]]:
+    """The first list is `count` made-up games. Returns the ids whose covers, and the lists, that were asked for."""
+    art: list[str] = []
+    lists: list[str] = []
+
+    def listed(route: Route) -> None:
+        lists.append(route.request.url)
+        response = route.fetch()
+        first = response.json()["games"][0]
+        ids = [f"{'a' * 13}{n:03d}".translate(str.maketrans("0189", "wxyz")) for n in range(count)]
+        games = [{**first, "id": i, "title": f"Game {n}", "art_url": f"/art/{i}"} for n, i in enumerate(ids)]
+        route.fulfill(response=response, json={**response.json(), "games": games, "total": count})
+
+    def cover(route: Route) -> None:
+        art.append(route.request.url.split("/art/")[1])
+        route.fulfill(body=tiny_png(), content_type="image/png")
+
+    page.route(GAMES_LIST, listed)
+    page.route("**/art/**", cover)
+    return art, lists
+
+
+def settled(page: Page) -> None:
+    expect(page.locator("#continue .card").first).to_be_visible()
+    expect(tiles(page)).to_have_count(120)
+    painted(page)
+    page.wait_for_timeout(300)  # long enough for anything else to be asked for
+
+
+def asked_for(page: Page, art: list[str]) -> set[str]:
+    return {name.split("?")[0] for name in art}
+
+
+@pytest.mark.parametrize(("width", "height"), [(390, 844), (1280, 900)], ids=["phone", "desktop"])
+def test_only_the_covers_on_screen_load_until_the_first_scroll(
+    server: str, open_page: OpenPage, width: int, height: int
+) -> None:
+    page = open_page("about:blank", width=width, height=height)
+    art, lists = many_games(page)
+    page.goto(server)
+    settled(page)
+    on_screen = set(page.evaluate(NEAR, 0))
+    assert asked_for(page, art) == on_screen
+    assert len(on_screen) < 40
+    assert len(lists) == 1
+
+    page.mouse.wheel(0, height)
+    page.wait_for_function("h => scrollY >= h", arg=height)
+    painted(page)
+    page.wait_for_timeout(300)
+    near = set(page.evaluate(NEAR, 600))
+    assert near - on_screen
+    assert asked_for(page, art) == on_screen | near
+    assert len(asked_for(page, art)) < 120
+    no_console_problems(page)
+
+
+def test_a_key_press_loads_the_covers_just_below_and_focus_loads_a_far_one(server: str, open_page: OpenPage) -> None:
+    page = open_page("about:blank", width=1280, height=900)
+    art, _lists = many_games(page)
+    page.goto(server + "/?tv=1")
+    settled(page)
+    on_screen = set(page.evaluate(NEAR, 0))
+    assert asked_for(page, art) == on_screen
+
+    page.keyboard.press("Shift")
+    near = set(page.evaluate(NEAR, 600))
+    assert near - on_screen
+    page.wait_for_timeout(300)
+    assert asked_for(page, art) == near
+
+    last = tiles(page).last
+    last.focus()  # as the D-pad does, far past anything loaded
+    expect(last.locator("img")).to_have_js_property("naturalWidth", 4)
+    no_console_problems(page)
+
+
+def test_a_redrawn_grid_keeps_its_loaded_covers(server: str, open_page: OpenPage) -> None:
+    page = open_page("about:blank", width=1280, height=900)
+    art, lists = many_games(page)
+    stream = hold(page, "/api/events")
+    page.goto(server)
+    settled(page)
+    on_screen = set(page.evaluate(NEAR, 0))
+    page.evaluate("document.querySelector('.tile').dataset.old = '1'")
+    # A sync that added a game: the grid is read again and swapped in place.
+    event = 'retry: 600000\nevent: sync.finished\ndata: {"added": 1, "missing": 0}\n\n'
+    stream.pop().fulfill(body=event, content_type="text/event-stream")
+    expect(page.locator(".tile[data-old]")).to_have_count(0)
+    assert len(lists) == 2
+    with_covers = page.eval_on_selector_all(".tile img[src]", "all => all.map(i => i.closest('.tile').dataset.id)")
+    assert set(with_covers) == {i for i in on_screen if page.locator(f'.tile[data-id="{i}"]').count()}
+    painted(page)
+    page.wait_for_timeout(300)
+    assert asked_for(page, art) == on_screen
