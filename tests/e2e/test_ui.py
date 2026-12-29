@@ -1552,3 +1552,42 @@ def test_the_grid_appears_when_the_continue_row_never_answers(server: str, open_
     expect(tiles(page).first).to_be_visible()
     assert len(held) == 1  # still unanswered
     no_console_problems(page)
+
+
+def test_the_row_is_asked_for_first_and_only_once(server: str, open_page: OpenPage) -> None:
+    page = open_page("about:blank")
+    asked: list[str] = []
+    page.on("request", lambda r: asked.append(r.url.removeprefix(server)) if "/api/" in r.url else None)
+    held = hold(page, "/api/config")
+    # The row's games are looked up while the config is still on its way.
+    with page.expect_request(re.compile(r"/api/games/[a-z2-7]{16}$")):
+        page.goto(server)
+    assert len(held) == 1
+    held.pop().continue_()
+    expect(page.locator("#continue .card").first).to_be_visible()
+    expect(tiles(page).first).to_be_visible()
+    first_list = next(i for i, path in enumerate(asked) if GAMES_LIST.match(path))
+    assert asked.index("/api/continue") < first_list
+    assert asked.count("/api/continue") == 1
+    no_console_problems(page)
+
+
+# A slow phone: every answer takes a while, and the row's game lookups longest, so that asked for only when the grid
+# is, the row would miss the time limit.
+SLOW_ROW = """
+const realFetch = window.fetch.bind(window);
+window.fetch = async (path, init) => {
+  const ms = /^\\/api\\/games\\/[^?/]+$/.test(path) ? 900 : path === "/api/continue" ? 300 : 200;
+  await new Promise((done) => setTimeout(done, ms));
+  return realFetch(path, init);
+};
+"""
+
+
+def test_the_home_page_does_not_jump_when_the_row_is_slow(server: str, open_page: OpenPage) -> None:
+    page = open_page(server, width=390, height=844, init_script=COUNT_SHIFTS + SLOW_ROW)
+    expect(page.locator("#continue .card").first).to_be_visible()
+    expect(tiles(page).first).to_be_visible()
+    painted(page)
+    assert page.evaluate("window.shifted") < 0.1
+    no_console_problems(page)

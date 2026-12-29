@@ -12,8 +12,17 @@ let plain = true; // the grid shows the home view: no chip, no search
 let generation = 0;
 let cards = []; // [{ game, prefer }]
 let limit = null;
+let early = null; // the first load's games, asked for before the rest of the page's data
 
 const FIRST_WAIT_MS = 1000; // the longest the first load keeps the grid back for this row
+
+/**
+ * Asks for the row ahead of everything else on the page: it takes two round trips, and asked for only when the grid
+ * loads it arrives after the time limit on a slow phone. The first refresh uses the answer, if that is the home view.
+ */
+export function prefetchContinue() {
+  early = fetchCards();
+}
 
 export function initContinue(elements, { open }) {
   Object.assign(ui, elements);
@@ -29,16 +38,29 @@ export function initContinue(elements, { open }) {
 export async function refreshContinue() {
   generation += 1;
   const mine = generation;
+  const first = early;
+  early = null; // one use: a later refresh reads the history again
   if (!plain) {
     render();
     return;
   }
+  const found = await (first ?? fetchCards());
+  if (found === null) {
+    settle();
+    return; // keep what is shown; the next history ingest tries again
+  }
+  if (mine !== generation) return; // a newer filter or update replaced this request
+  cards = found;
+  render();
+}
+
+/** The row's cards, or null when the history can't be read. It never rejects, so an unused answer is harmless. */
+async function fetchCards() {
   let rows;
   try {
     rows = await getJSON("/api/continue");
   } catch {
-    settle();
-    return; // keep what is shown; the next history ingest tries again
+    return null;
   }
   const found = await Promise.all(
     rows
@@ -49,9 +71,7 @@ export async function refreshContinue() {
           .catch(() => null),
       ),
   );
-  if (mine !== generation) return; // a newer filter or update replaced this request
-  cards = found.filter(Boolean);
-  render();
+  return found.filter(Boolean);
 }
 
 /** Lets the grid into the layout (style.css keeps it out until then). Later reloads never take it out again. */
