@@ -1632,7 +1632,7 @@ def test_the_device_filter_has_its_own_line_on_a_phone_only(
     first, second = boxes()
     assert second["y"] - (first["y"] + first["height"]) == 8  # the row gap and a filter's own margin, as a wrap has
     # The line is the filter's own, but the empty part of it is not: a stray tap there changes nothing.
-    page.mouse.click(380, first["y"] + first["height"] / 2)
+    page.mouse.click(360, first["y"] + first["height"] / 2)  # inside the filters' right edge
     if label == "TV":
         expect(page.locator("#only-device")).to_be_checked()
 
